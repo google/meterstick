@@ -993,12 +993,19 @@ class LogisticRegression(Model):
           "l1_ratio parameter is only used when penalty is 'elasticnet'. Got"
           f' (penalty={penalty})'
       )
+    del n_jobs
+    sklearn_c = np.inf if penalty is None else C
+    if penalty == 'l1':
+      sklearn_l1_ratio = 1.0
+    elif penalty == 'elasticnet':
+      sklearn_l1_ratio = l1_ratio
+    else:
+      sklearn_l1_ratio = 0.0
     model = linear_model.LogisticRegression(
         fit_intercept=fit_intercept,
-        penalty=penalty,
         dual=dual,
         tol=tol,
-        C=C,
+        C=sklearn_c,
         intercept_scaling=intercept_scaling,
         class_weight=class_weight,
         random_state=random_state,
@@ -1006,8 +1013,7 @@ class LogisticRegression(Model):
         max_iter=max_iter,
         verbose=verbose,
         warm_start=warm_start,
-        n_jobs=n_jobs,
-        l1_ratio=l1_ratio,
+        l1_ratio=sklearn_l1_ratio,
     )
     super(LogisticRegression, self).__init__(
         y,
