@@ -6,7 +6,8 @@ In the "datasets" folder, you will find the raw data used in the paper.
 - The "baseball_pitches_to_SEA_batters.csv" file contains all pitches thrown
   to the batters in the 2019 opening day starting lineup of the Seattle Mariners
   from 2015-18. The data was extracted from this
-  [Kaggle data set](https://www.kaggle.com/datasets/pschale/mlb-pitch-data-20152018).
+  [Kaggle data set](https://www.kaggle.com/datasets/pschale/mlb-pitch-data-20152018)
+  (see `datasets/Baseball_Data_Preparation.ipynb` for the full extraction code).
   This file only contains player IDs, so the results can be joined to
   "baseball_player_names.csv" for readability.
 
@@ -50,11 +51,20 @@ The `Meterstick_example_implementations.ipynb` implements the `Metric`s and
 and `Bootstrap`. `meterstick_example_implementations.py` is the Python version
 of this notebook.
 
+The `Baseball_Data_Analysis.ipynb` analyzes pitch-type distributions by batter
+and pitcher on the baseball dataset.
+
+The `datasets/Baseball_Data_Preparation.ipynb` downloads and prepares the
+baseball CSV datasets from Kaggle.
+
 The `Meterstick_minimum_wage.ipynb` replicates the minimum wage study.
 
 The `Meterstick_churn_rate.ipynb` analyzes user churn rate on a simulated data.
 
-## Running the Python Script
+The `comparison.R` script replicates the baseball, churn rate, and minimum wage
+examples in R (`tidyverse`) for comparison.
+
+## Running the Scripts
 
 To run the standalone Python script, install the dependencies listed in
 `requirements.txt`:
@@ -67,4 +77,11 @@ Then run the script:
 
 ```bash
 python3 meterstick_example_implementations.py
+```
+
+To run the R comparison script from this directory (`tidyverse` packages
+`dplyr`, `readr`, and `tidyr` required):
+
+```bash
+Rscript comparison.R
 ```
