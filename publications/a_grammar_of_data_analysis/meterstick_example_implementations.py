@@ -65,6 +65,10 @@ class Metric:
   def names(self):
     return getattr(self, '_names', self.default_names)
 
+  @property
+  def extra_dims(self):
+    return []
+
   def sql_aggregate(self, data, dimensions):
     # Helper function for constructing aggregation queries.
     dim_sql = ','.join(dimensions) + ',' if dimensions else ''
@@ -122,14 +126,11 @@ class Operation(Metric):
     children_query = self.children_to_sql(data_preprocessed, split_by)
     return self.assemble_query(children_query, split_by)
 
-  @property
-  def extra_dims(self):
-    return []
-
 
 @attrs.define
 class Sum(Metric):
   """A metric that computes the sum of a variable."""
+
   var: str
 
   def compute(self, data):
@@ -200,14 +201,11 @@ class Div(Operation):
   def sql(self):
     return map(' / '.join, zip(self.child1.sql, self.child2.sql))
 
-  @property
-  def extra_dims(self):
-    return []
-
 
 @attrs.define
 class PercentChange(Operation):
   """An operation that computes the percent change against a baseline."""
+
   condition: str
   baseline: str
   child: Optional[Metric] = None
@@ -324,12 +322,13 @@ def resample_n_times(data, split_by, n_rep):
          with itself.
   """
   by_sql = ','.join(split_by) + ',' if split_by else ''
+  partition_by = ', '.join(split_by + ['sample_idx'])
   input_data = f"""
     SELECT
       *,
-      ROW_NUMBER() OVER (PARTITION BY sample_idx) AS row_number,
-      CEIL(RAND() * COUNT(*) OVER (PARTITION BY sample_idx))
-        AS random_row_number,
+      ROW_NUMBER() OVER (PARTITION BY {partition_by}) AS row_number,
+      CEIL(RAND() * COUNT(*) OVER (PARTITION BY {partition_by}))
+        AS random_row_number
     FROM {data},
     UNNEST(GENERATE_ARRAY(1, {n_rep})) AS sample_idx"""
   samples = f"""
