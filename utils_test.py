@@ -17,6 +17,7 @@ from __future__ import division
 from __future__ import print_function
 
 from absl.testing import absltest
+from absl.testing import parameterized
 from meterstick import metrics
 from meterstick import operations
 from meterstick import utils
@@ -431,6 +432,200 @@ class UtilsTest(absltest.TestCase):
         (metrics.Sum('b'), ('cookie', 'cond', 'g2', 'strat')),
     ]
     self.assertEqual(output, expected)
+
+  def test_get_name(self):
+    class NamedObj:
+
+      def __init__(self, name):
+        self.name = name
+
+      def __str__(self):
+        raise AssertionError('__str__ should not be called when name exists')
+
+    class UnnamedObj:
+
+      def __str__(self):
+        return 'fallback_str'
+
+    self.assertIsNone(utils.get_name(NamedObj(None)))
+    self.assertEqual(utils.get_name(NamedObj('x')), 'x')
+    self.assertEqual(utils.get_name(UnnamedObj()), 'fallback_str')
+
+
+class CacheKeyTest(parameterized.TestCase):
+
+  def test_eq_distinguishes_hash_collisions(self):
+    class CollidingKey:
+
+      def __init__(self, value):
+        self.value = value
+
+      def __hash__(self):
+        return 42
+
+      def __eq__(self, other):
+        return isinstance(other, CollidingKey) and self.value == other.value
+
+    ck1 = utils.CacheKey(metrics.Sum('x'), 'k1', where='a > 0', split_by='grp')
+    ck2 = utils.CacheKey(metrics.Sum('x'), 'k1', where='a > 0', split_by='grp')
+    ck3 = utils.CacheKey(metrics.Sum('y'), 'k1', where='a > 0', split_by='grp')
+
+    self.assertEqual(ck1, ck2)
+    self.assertEqual(hash(ck1), hash(ck2))
+    self.assertNotEqual(ck1, ck3)
+    self.assertNotEqual(ck1, 'not-a-cache-key')
+
+    ck_a = utils.CacheKey(metrics.Sum('x'), CollidingKey('a'))
+    ck_b = utils.CacheKey(metrics.Sum('x'), CollidingKey('b'))
+    cache = {ck_a: 'a', ck_b: 'b'}
+    self.assertEqual(hash(ck_a), hash(ck_b))
+    self.assertNotEqual(ck_a, ck_b)
+    self.assertEqual(cache[ck_a], 'a')
+    self.assertEqual(cache[ck_b], 'b')
+
+  def test_init_does_not_mutate_slice_val_and_merges_extra_info(self):
+    base_key = utils.CacheKey(
+        metrics.Sum('x'),
+        'k',
+        slice_val={'a': 1},
+        extra_info='base',
+    )
+    caller_slice = {'b': 2}
+    wrapped = utils.CacheKey(
+        metrics.Sum('x'),
+        base_key,
+        slice_val=caller_slice,
+        extra_info=('ext1', 'ext2'),
+    )
+
+    self.assertEqual(caller_slice, {'b': 2})
+    self.assertEqual(wrapped.slice_val, (('a', 1), ('b', 2)))
+    self.assertEqual(wrapped.extra_info, ('base', 'ext1', 'ext2'))
+    self.assertEqual(
+        wrapped.fingerprint['extra_info'], ('base', 'ext1', 'ext2')
+    )
+
+    wrapped_str_extra = utils.CacheKey(
+        metrics.Sum('x'), base_key, extra_info='next'
+    )
+    self.assertEqual(wrapped_str_extra.extra_info, ('base', 'next'))
+
+  @parameterized.named_parameters(
+      ('str', 'b > 0', {'b > 0'}, ('b > 0',)),
+      (
+          'iterable',
+          ['c > 0', 'b > 0'],
+          {'b > 0', 'c > 0'},
+          ('b > 0', 'c > 0'),
+      ),
+      ('none', None, set(), ()),
+  )
+  def test_replace_where_normalizes_inputs_as_set(
+      self, new_where, expected_where, expected_fingerprint
+  ):
+    orig = utils.CacheKey(metrics.Sum('x'), 'k', where='a > 0')
+    replaced = orig.replace_where(new_where)
+
+    self.assertIsInstance(replaced.where, set)
+    self.assertEqual(replaced.where, expected_where)
+    self.assertEqual(replaced.fingerprint['where'], expected_fingerprint)
+    self.assertEqual(orig.where, {'a > 0'})
+
+  def test_replace_where_allows_wrapping_in_cache_key(self):
+    orig = utils.CacheKey(metrics.Sum('x'), 'k', where='a > 0')
+    replaced = orig.replace_where('b > 0')
+    wrapped = utils.CacheKey(metrics.Sum('x'), replaced, where='d > 0')
+
+    self.assertEqual(wrapped.where, {'b > 0', 'd > 0'})
+    self.assertEqual(wrapped.fingerprint['where'], ('b > 0', 'd > 0'))
+    self.assertEqual(replaced.where, {'b > 0'})
+
+  def test_replace_metric_strips_where_updates_type_and_repr(self):
+    orig_metric = metrics.Sum('x')
+    new_metric = metrics.Count('y', where='y > 0', name='cnt_y')
+    orig = utils.CacheKey(orig_metric, 'k', where='z > 0', split_by='grp')
+
+    replaced = orig.replace_metric(new_metric)
+    expected = utils.CacheKey(new_metric, 'k', where='z > 0', split_by='grp')
+
+    self.assertEqual(replaced, expected)
+    self.assertEqual(hash(replaced), hash(expected))
+    self.assertIs(replaced.metric_type, metrics.Count)
+    self.assertIs(orig.metric_type, metrics.Sum)
+    self.assertIn('cnt_y', repr(replaced))
+    self.assertIn('sum(x)', repr(orig))
+
+  def test_replace_methods_and_add_extra_info_do_not_mutate_original(self):
+    orig = utils.CacheKey(
+        metrics.Sum('x'),
+        'k',
+        where='a > 0',
+        split_by='grp',
+        extra_info=('e0',),
+    )
+    orig_repr = repr(orig)
+
+    ck_key = orig.replace_key('k2')
+    ck_key.add_extra_info('e1')
+    ck_split = orig.replace_split_by(['grp', 'sub'])
+
+    self.assertEqual(orig.key, 'k')
+    self.assertEqual(orig.split_by, ('grp',))
+    self.assertEqual(orig.extra_info, ('e0',))
+    self.assertEqual(orig.fingerprint['key'], 'k')
+    self.assertEqual(orig.fingerprint['split_by'], ('grp',))
+    self.assertEqual(orig.fingerprint['extra_info'], ('e0',))
+    self.assertEqual(repr(orig), orig_repr)
+
+    self.assertEqual(ck_key.extra_info, ('e0', 'e1'))
+    self.assertEqual(ck_key.fingerprint['extra_info'], ('e0', 'e1'))
+    self.assertEqual(ck_split.split_by, ('grp', 'sub'))
+
+  def test_find_all_in_cache_by_metric_type_compatibility(self):
+    class LegacyKeyWithMetric:
+
+      def __init__(self, metric):
+        self.metric = metric
+
+    sum_m = metrics.Sum('x')
+    count_m = metrics.Count('x')
+    ck_sum = utils.CacheKey(sum_m, 'k1')
+    ck_count = utils.CacheKey(count_m, 'k2')
+    self.assertFalse(hasattr(ck_sum, 'metric'))
+    none_metric_key = LegacyKeyWithMetric(None)
+    legacy_sum_key = LegacyKeyWithMetric(sum_m)
+
+    host = metrics.Sum('x')
+    host.cache = {
+        ck_sum: 1,
+        ck_count: 2,
+        none_metric_key: 3,
+        legacy_sum_key: 4,
+    }
+
+    found_sum = host.find_all_in_cache_by_metric_type(metrics.Sum)
+    found_count = host.find_all_in_cache_by_metric_type(metrics.Count)
+
+    self.assertEqual(found_sum, {ck_sum: 1, legacy_sum_key: 4})
+    self.assertEqual(found_count, {ck_count: 2})
+
+  def test_metric_with_none_name_works_in_cache_key_and_compute_on(self):
+    class UnnamedMetric(metrics.Metric):
+
+      def compute(self, df):
+        return len(df)
+
+    m = UnnamedMetric()
+    m2 = UnnamedMetric(where='x > 1')
+    ck = utils.CacheKey(m, 'k')
+    replaced = ck.replace_metric(m2)
+
+    self.assertIn('None', repr(ck))
+    self.assertIn('None', repr(replaced))
+
+    df = pd.DataFrame({'x': [1, 2]})
+    testing.assert_frame_equal(m.compute_on(df), pd.DataFrame({None: [2]}))
+    testing.assert_frame_equal(m2.compute_on(df), pd.DataFrame({None: [1]}))
 
 
 if __name__ == '__main__':

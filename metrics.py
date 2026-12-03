@@ -401,7 +401,12 @@ class Metric(object):
 
   def find_all_in_cache_by_metric_type(self, metric):
     """Retrieves results from a certain type of metric from cache."""
-    return {k: v for k, v in self.cache.items() if k.metric.__class__ == metric}
+    return {
+        k: v
+        for k, v in self.cache.items()
+        if getattr(k, 'metric_type', None) == metric
+        or getattr(getattr(k, 'metric', None), '__class__', None) == metric
+    }
 
   def manipulate(
       self,

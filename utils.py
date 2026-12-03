@@ -28,7 +28,10 @@ import pandas as pd
 
 
 def get_name(obj):
-  return getattr(obj, 'name', str(obj))
+  try:
+    return obj.name
+  except AttributeError:
+    return str(obj)
 
 
 def is_metric(m):
@@ -297,7 +300,8 @@ class CacheKey:
   vectorized. We need to store which slice the result is for.
 
   Attributes:
-    metric: A Metric instance whose results are cached under the CacheKey.
+    metric_type: The class of the Metric whose results are cached under the
+      CacheKey.
     key: The raw cache_key user provides, or the default key.
     where: The filters to apply to the input DataFrame.
     split_by: The columns to split by.
@@ -311,13 +315,15 @@ class CacheKey:
     fingerprint: The unique identifier of CacheKey. Used to hash.
   """
 
-  def __init__(self,
-               metric,
-               key,
-               where: Optional[Union[Text, Iterable[Text]]] = None,
-               split_by: Optional[Union[Text, List[Text]]] = None,
-               slice_val=None,
-               extra_info=()):
+  def __init__(
+      self,
+      metric,
+      key,
+      where: Optional[Union[Text, Iterable[Text]]] = None,
+      split_by: Optional[Union[Text, List[Text]]] = None,
+      slice_val=None,
+      extra_info=(),
+  ):
     """Wraps cache_key, split_by, filters and slice information.
 
     Args:
@@ -329,9 +335,8 @@ class CacheKey:
       slice_val: An ordered tuple of key, value pair in slice_val.
       extra_info: Extra information to distinguish CacheKeys.
     """
-    self.metric = copy.deepcopy(metric)
-    # `where` accumulates the filters so far and already includes metric.where.
-    self.metric.where = None
+    self._metric_name = get_name(metric)
+    self.metric_type = type(metric)
     if isinstance(split_by, str):
       split_by_seq = (split_by,)
     elif split_by:
@@ -339,96 +344,114 @@ class CacheKey:
     else:
       split_by_seq = ()
     where = [where] if isinstance(where, str) else where or []
+    slice_dict = dict(slice_val) if slice_val else {}
+    extra_info_tuple = (
+        (extra_info,)
+        if isinstance(extra_info, str)
+        else tuple(extra_info or ())
+    )
     if isinstance(key, CacheKey):
       self.key = key.key
       self.where = key.where.copy()
       if where is not None:
         self.where.update(where)
       self.split_by = split_by_seq if split_by_seq else tuple(key.split_by)
-      self.slice_val = slice_val or {}
-      self.extra_info = key.extra_info
       for k, v in key.slice_val:
-        if k in self.slice_val and self.slice_val[k] != v:
+        if k in slice_dict and slice_dict[k] != v:
           raise ValueError('Incompatible data slice values!')
-        self.slice_val[k] = v
+        slice_dict[k] = v
+      self.extra_info = key.extra_info + extra_info_tuple
     else:
       self.key = key
       self.where = set(where)
       self.split_by = split_by_seq
-      self.slice_val = slice_val or {}
-      self.extra_info = extra_info
-    self.slice_val = tuple(sorted(self.slice_val.items()))
+      self.extra_info = extra_info_tuple
+    self.slice_val = tuple(sorted(slice_dict.items()))
     # `where` accumulates the filters so far and already includes metric.where.
-    # self.metric doesn't have `where` but we cannot use it here because
-    # get_fingerprint might collect the id of metric so the original metric is
-    # needed.
-    metric_fingerprint = [
+    metric_fingerprint = tuple(
         i for i in metric.get_fingerprint() if i[0] != 'where'
-    ]
+    )
     self.fingerprint = {
-        'metric': tuple(metric_fingerprint),
+        'metric': metric_fingerprint,
         'key': self.key,
         'split_by': self.split_by,
         'slice_val': self.slice_val,
         'extra_info': self.extra_info,
-        'where': tuple(sorted(tuple(self.where))),
+        'where': tuple(sorted(self.where)),
     }
 
+  def _clone(self):
+    new_key = copy.copy(self)
+    new_key.where = set(self.where)
+    new_key.fingerprint = dict(self.fingerprint)
+    return new_key
+
   def add_extra_info(self, extra_info: str):
-    self.extra_info = tuple(list(self.extra_info) + [extra_info])
+    self.extra_info = tuple(self.extra_info) + (extra_info,)
     self.fingerprint['extra_info'] = self.extra_info
 
   def replace_key(self, key):
-    new_key = copy.deepcopy(self)
+    new_key = self._clone()
     new_key.key = key
     new_key.fingerprint['key'] = key
     return new_key
 
   def replace_metric(self, new_metric):
-    new_key = copy.deepcopy(self)
-    new_key.metric = new_metric
-    new_key.fingerprint['metric'] = new_metric.get_fingerprint()
+    new_key = self._clone()
+    # pylint: disable=protected-access
+    new_key._metric_name = get_name(new_metric)
+    # pylint: enable=protected-access
+    new_key.metric_type = type(new_metric)
+    new_key.fingerprint['metric'] = tuple(
+        i for i in new_metric.get_fingerprint() if i[0] != 'where'
+    )
     return new_key
 
   def replace_split_by(self, split_by):
     split_by = split_by or ()
     split_by = (split_by,) if isinstance(split_by, str) else tuple(split_by)
-    new_key = copy.deepcopy(self)
+    new_key = self._clone()
     new_key.split_by = split_by
     new_key.fingerprint['split_by'] = split_by
     return new_key
 
   def replace_where(self, where):
     if isinstance(where, str):
-      where = (where,)
+      where_set = {where}
     elif where:
-      where = tuple(sorted(where))
+      where_set = set(where)
     else:
-      where = ()
-    new_key = copy.deepcopy(self)
-    new_key.where = where
-    new_key.fingerprint['where'] = where
+      where_set = set()
+    new_key = self._clone()
+    new_key.where = where_set
+    new_key.fingerprint['where'] = tuple(sorted(where_set))
     return new_key
 
-  def __eq__(self, other):
-    return isinstance(other, CacheKey) and hash(self) == hash(other)
-
-  def __hash__(self):
-    return hash((
+  def _fingerprint_tuple(self):
+    return (
         self.fingerprint['metric'],
         self.fingerprint['key'],
         self.fingerprint['split_by'],
         self.fingerprint['slice_val'],
         self.fingerprint['where'],
         self.fingerprint['extra_info'],
-    ))
+    )
+
+  def __eq__(self, other):
+    return (
+        isinstance(other, CacheKey)
+        and self._fingerprint_tuple() == other._fingerprint_tuple()
+    )
+
+  def __hash__(self):
+    return hash(self._fingerprint_tuple())
 
   def __repr__(self):
     return (
         'metric: %s, key: %s, split_by: %s, slice: %s, where: %s, '
         'extra_info: %s'
         % (
-            self.metric.name,
+            self._metric_name,
             self.key,
             self.split_by,
             self.slice_val,
