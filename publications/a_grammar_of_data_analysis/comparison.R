@@ -45,6 +45,7 @@ df_baseball <- df_baseball |>
   rename(Name_batter = Name)
 
 baseball_res <- df_baseball |>
+  filter(!is.na(pitch_type)) |>
   group_by(Name_batter, Name_pitcher, pitch_type) |>
   count() %>%
   group_by(Name_pitcher, Name_batter) %>%
