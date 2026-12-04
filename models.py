@@ -975,7 +975,6 @@ class LogisticRegression(Model):
       max_iter=100,
       verbose=0,
       warm_start=False,
-      n_jobs=None,
       l1_ratio=None,
   ):
     """Initialize a sklearn.LogisticRegression model."""
@@ -993,7 +992,6 @@ class LogisticRegression(Model):
           "l1_ratio parameter is only used when penalty is 'elasticnet'. Got"
           f' (penalty={penalty})'
       )
-    del n_jobs
     sklearn_c = np.inf if penalty is None else C
     if penalty == 'l1':
       sklearn_l1_ratio = 1.0
