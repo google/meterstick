@@ -16,6 +16,13 @@ from __future__ import absolute_import
 from __future__ import division
 from __future__ import print_function
 
+import contextlib
+import importlib
+import importlib.abc
+import sys
+import types
+from unittest import mock
+
 from absl.testing import absltest
 from meterstick import confidence_interval_display
 import numpy as np
@@ -47,6 +54,73 @@ DF_NO_DIMENSION = pd.DataFrame({
     'Value': [1, 1.10]
 })
 LINE_BREAK = confidence_interval_display.LINE_BREAK
+
+
+class _BlockIPythonFinder(importlib.abc.MetaPathFinder):
+  """MetaPathFinder that blocks IPython imports and records attempts."""
+
+  def __init__(self):
+    self.attempted = []
+
+  def find_spec(self, fullname, path, target=None):
+    del path, target
+    if fullname == 'IPython' or fullname.startswith('IPython.'):
+      self.attempted.append(fullname)
+      raise ModuleNotFoundError(f'No module named {fullname!r}', name=fullname)
+    return None
+
+
+@contextlib.contextmanager
+def _block_ipython():
+  """Temporarily blocks IPython imports and clears cached IPython modules."""
+  finder = _BlockIPythonFinder()
+  saved = {
+      name: sys.modules.pop(name)
+      for name in list(sys.modules)
+      if name == 'IPython' or name.startswith('IPython.')
+  }
+  sys.meta_path.insert(0, finder)
+  try:
+    yield finder
+  finally:
+    sys.meta_path.remove(finder)
+    for name in list(sys.modules):
+      if name == 'IPython' or name.startswith('IPython.'):
+        del sys.modules[name]
+    sys.modules.update(saved)
+
+
+@contextlib.contextmanager
+def _patch_ipython_display():
+  """Patches IPython.display.display, stubbing IPython when unavailable."""
+  try:
+    import IPython.display as ipython_display  # pylint: disable=g-import-not-at-top
+  except ImportError:
+    stub_ipython = types.ModuleType('IPython')
+    stub_ipython.__path__ = []
+    stub_display = types.ModuleType('IPython.display')
+
+    class _FakeHTML:
+
+      def __init__(self, data=None, **kwargs):
+        del kwargs
+        self.data = data
+
+    mock_display = mock.MagicMock()
+    stub_display.HTML = _FakeHTML
+    stub_display.display = mock_display
+    stub_ipython.display = stub_display
+    with mock.patch.dict(
+        sys.modules,
+        {'IPython': stub_ipython, 'IPython.display': stub_display},
+    ):
+      yield mock_display
+    return
+
+  with mock.patch.object(
+      ipython_display, 'display', autospec=True
+  ) as mock_display:
+    yield mock_display
 
 
 class DisplayMetricsTest(absltest.TestCase):
@@ -895,6 +969,140 @@ class DisplayMetricsTest(absltest.TestCase):
     self.assertEqual(formatter.metric_formats['Value'], 'int')
     result = formatter((100.0, 1.2, 0.5, 2.0))
     self.assertIn('<div>100', result)
+
+  def test_import_and_non_display_apis_succeed_without_ipython(self):
+    mod_name = confidence_interval_display.__name__
+    pkg_name, _, attr_name = mod_name.rpartition('.')
+    pkg = sys.modules.get(pkg_name) if pkg_name else None
+    had_attr = pkg is not None and hasattr(pkg, attr_name)
+    orig_attr = getattr(pkg, attr_name) if had_attr else None
+    orig_mod = sys.modules.pop(mod_name, None)
+    try:
+      with _block_ipython() as finder:
+        fresh_mod = importlib.import_module(mod_name)
+        self.assertEqual(finder.attempted, [])
+        self.assertFalse(hasattr(fresh_mod, 'display'))
+        self.assertFalse(hasattr(fresh_mod, 'HTML'))
+
+        formatted = fresh_mod.get_formatted_df(
+            DF_WITH_DIMENSIONS,
+            dims=['Country'],
+            aggregate_dimensions=False,
+            show_control=True,
+            ctrl_id='expr_foo',
+            auto_add_description=False,
+        )
+        rendered = fresh_mod.render(
+            DF_WITH_DIMENSIONS,
+            dims=['Country'],
+            aggregate_dimensions=False,
+            show_control=True,
+            ctrl_id='expr_foo',
+            auto_add_description=False,
+            return_formatted_df=True,
+        )
+        pre_agg = fresh_mod.render(
+            DF_WITH_DIMENSIONS,
+            dims=['Country'],
+            aggregate_dimensions=False,
+            show_control=True,
+            ctrl_id='expr_foo',
+            auto_add_description=False,
+            return_pre_agg_df=True,
+        )
+        testing.assert_frame_equal(formatted, rendered)
+        self.assertIn('PLA_CONV_CVR', pre_agg.columns)
+        self.assertEqual(finder.attempted, [])
+    finally:
+      if orig_mod is not None:
+        sys.modules[mod_name] = orig_mod
+      else:
+        sys.modules.pop(mod_name, None)
+      if pkg is not None and had_attr:
+        setattr(pkg, attr_name, orig_attr)
+
+  def test_display_formatted_df_raises_informative_import_error_without_ipython(
+      self,
+  ):
+    orig_colwidth = pd.get_option('display.max_colwidth')
+    self.addCleanup(pd.set_option, 'display.max_colwidth', orig_colwidth)
+    pd.set_option('display.max_colwidth', 42)
+    formatted_df = pd.DataFrame(
+        {'Metric': ['<div class="ci-display-cell">1</div>']}
+    )
+
+    with _block_ipython() as finder:
+      with self.assertRaises(ImportError) as cm:
+        confidence_interval_display.display_formatted_df(formatted_df)
+      self.assertIn('IPython', str(cm.exception))
+      self.assertIn('get_formatted_df()', str(cm.exception))
+      self.assertIn('return_formatted_df=True', str(cm.exception))
+      self.assertIn('IPython', finder.attempted)
+      self.assertEqual(pd.get_option('display.max_colwidth'), 42)
+
+      with self.assertRaises(ImportError):
+        confidence_interval_display.render(DF_NO_DIMENSION, ctrl_id=2)
+      self.assertEqual(pd.get_option('display.max_colwidth'), 42)
+
+    with mock.patch.dict(
+        sys.modules, {'IPython': None, 'IPython.display': None}
+    ):
+      with self.assertRaises(ImportError):
+        confidence_interval_display.display_formatted_df(formatted_df)
+      self.assertEqual(pd.get_option('display.max_colwidth'), 42)
+
+  def test_display_formatted_df_restores_max_colwidth_normally_and_on_error(
+      self,
+  ):
+    orig_colwidth = pd.get_option('display.max_colwidth')
+    self.addCleanup(pd.set_option, 'display.max_colwidth', orig_colwidth)
+    long_cell = '<div class="ci-display-cell">' + ('a' * 100) + '</div>'
+    formatted_df = pd.DataFrame({'Metric': [long_cell]})
+    orig_to_html = pd.DataFrame.to_html
+
+    pd.set_option('display.max_colwidth', 42)
+    observed_colwidth = []
+
+    def _spy_to_html(self_df, *args, **kwargs):
+      observed_colwidth.append(pd.get_option('display.max_colwidth'))
+      return orig_to_html(self_df, *args, **kwargs)
+
+    with _patch_ipython_display() as mock_display, mock.patch.object(
+        pd.DataFrame, 'to_html', autospec=True, side_effect=_spy_to_html
+    ):
+      confidence_interval_display.display_formatted_df(formatted_df)
+    self.assertEqual(observed_colwidth, [None])
+    self.assertIn(long_cell, mock_display.call_args[0][0].data)
+    self.assertEqual(pd.get_option('display.max_colwidth'), 42)
+
+    pd.set_option('display.max_colwidth', 42)
+    with _patch_ipython_display() as mock_display, mock.patch.object(
+        pd.DataFrame,
+        'to_html',
+        autospec=True,
+        side_effect=RuntimeError('to_html boom'),
+    ):
+      with self.assertRaisesRegex(RuntimeError, 'to_html boom'):
+        confidence_interval_display.display_formatted_df(formatted_df)
+    mock_display.assert_not_called()
+    self.assertEqual(pd.get_option('display.max_colwidth'), 42)
+
+    pd.set_option('display.max_colwidth', 42)
+    with _patch_ipython_display() as mock_display:
+      mock_display.side_effect = RuntimeError('display boom')
+      with self.assertRaisesRegex(RuntimeError, 'display boom'):
+        confidence_interval_display.display_formatted_df(formatted_df)
+    self.assertEqual(pd.get_option('display.max_colwidth'), 42)
+
+  def test_patch_ipython_display_stub_fallback_without_ipython(self):
+    formatted_df = pd.DataFrame(
+        {'Metric': ['<div class="ci-display-cell">1</div>']}
+    )
+    with _block_ipython():
+      with _patch_ipython_display() as mock_display:
+        confidence_interval_display.display_formatted_df(formatted_df)
+    mock_display.assert_called_once()
+    self.assertIn('id="meterstick"', mock_display.call_args[0][0].data)
 
 
 if __name__ == '__main__':

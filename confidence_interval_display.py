@@ -20,8 +20,6 @@ from __future__ import print_function
 import copy
 
 import re
-from IPython.display import display
-from IPython.display import HTML
 import numpy as np
 import pandas as pd
 
@@ -864,19 +862,36 @@ def display_formatted_df(formatted_df, extra_css=''):
     formatted_df: A DataFrame whose cell values are raw HTML to be rendered.
     extra_css: Additional CSS to apply. You can use it to overwrite the default
       one.
+
+  Raises:
+    ImportError: If IPython is unavailable in the current environment.
   """
-  curr_max_colwidth = pd.get_option('display.max_colwidth')
-  pd.set_option('display.max_colwidth', None)  # So HTML won't get truncated.
-  df_html = formatted_df.to_html(
-      escape=False,
-      index=False,
-      index_names=False,
-      table_id='meterstick',
-      justify='center')
-  raw_html = '<style>%s</style><div id="meterstick-container">%s</div>' % (
-      CSS + extra_css, df_html)
-  display(HTML(raw_html))
-  pd.set_option('display.max_colwidth', curr_max_colwidth)
+  try:
+    # pylint: disable=g-import-not-at-top
+    from IPython.display import display
+    from IPython.display import HTML
+    # pylint: enable=g-import-not-at-top
+  except ImportError as exc:
+    raise ImportError(
+        'IPython is required for display_formatted_df(); use'
+        ' get_formatted_df() or render(..., return_formatted_df=True) in'
+        ' non-IPython environments.'
+    ) from exc
+
+  # Ensure HTML cells are not truncated while guaranteeing option restoration.
+  with pd.option_context('display.max_colwidth', None):
+    df_html = formatted_df.to_html(
+        escape=False,
+        index=False,
+        index_names=False,
+        table_id='meterstick',
+        justify='center',
+    )
+    raw_html = '<style>%s</style><div id="meterstick-container">%s</div>' % (
+        CSS + extra_css,
+        df_html,
+    )
+    display(HTML(raw_html))
 
 
 def render(
