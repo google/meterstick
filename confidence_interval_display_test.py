@@ -19,10 +19,10 @@ from __future__ import print_function
 import contextlib
 import importlib
 import importlib.abc
+import io
 import sys
 import types
 from unittest import mock
-
 from absl.testing import absltest
 from meterstick import confidence_interval_display
 import numpy as np
@@ -218,6 +218,123 @@ class DisplayMetricsTest(absltest.TestCase):
     actual = confidence_interval_display.add_control_rows(
         DF_WITH_DIMENSIONS, ['Country'])
     testing.assert_frame_equal(expected, actual)
+
+  def test_add_control_rows_rejects_inconsistent_control_values(self):
+    df = pd.DataFrame({
+        'CI_Lower': [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0],
+        'CI_Upper': [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        'Control_Id': ['ctrl'] * 6,
+        'Control_Value': [0.05, 0.95, 0.1, 0.1 + 1e-4, 0.0, 1e-5 + 1e-9],
+        'Country': ['GB', 'GB', 'US', 'US', 'FR', 'FR'],
+        'Experiment_Id': ['t1', 't2', 't1', 't2', 't1', 't2'],
+        'Is_Control': [False] * 6,
+        'Metric': ['CTR'] * 6,
+        'Ratio': [0.0] * 6,
+        'Value': [0.1, 0.2, 0.15, 0.25, 0.05, 0.06],
+    })
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+      actual = confidence_interval_display.add_control_rows(
+          df, ['Country']
+      ).reset_index(drop=True)
+    testing.assert_frame_equal(df, actual)
+    self.assertIn(
+        'Warning: Metric "CTR" of control ctrl in slice (\'GB\',) has'
+        ' inconsistent control values. Skip.',
+        stdout.getvalue(),
+    )
+    self.assertIn(
+        'Warning: Metric "CTR" of control ctrl in slice (\'US\',) has'
+        ' inconsistent control values. Skip.',
+        stdout.getvalue(),
+    )
+    self.assertIn(
+        'Warning: Metric "CTR" of control ctrl in slice (\'FR\',) has'
+        ' inconsistent control values. Skip.',
+        stdout.getvalue(),
+    )
+
+  def test_add_control_rows_keeps_consistent_and_exact_threshold_control_values(
+      self,
+  ):
+    df = pd.DataFrame({
+        'CI_Lower': [-1.0, -1.0, -1.0, -1.0],
+        'CI_Upper': [1.0, 1.0, 1.0, 1.0],
+        'Control_Id': ['ctrl', 'ctrl', 'ctrl', 'ctrl'],
+        'Control_Value': [0.5, 0.5 + 5e-6, 0.0, 1e-5],
+        'Country': ['GB', 'GB', 'US', 'US'],
+        'Experiment_Id': ['t1', 't2', 't1', 't2'],
+        'Is_Control': [False, False, False, False],
+        'Metric': ['CTR', 'CTR', 'CTR', 'CTR'],
+        'Ratio': [0.0, 0.0, 0.0, 0.0],
+        'Value': [0.51, 0.52, 0.01, 0.02],
+    })
+    expected = pd.DataFrame({
+        'CI_Lower': [-1.0, -1.0, -1.0, -1.0, np.nan, np.nan],
+        'CI_Upper': [1.0, 1.0, 1.0, 1.0, np.nan, np.nan],
+        'Control_Id': ['ctrl'] * 6,
+        'Control_Value': [0.5, 0.5 + 5e-6, 0.0, 1e-5, np.nan, np.nan],
+        'Country': ['GB', 'GB', 'US', 'US', 'GB', 'US'],
+        'Experiment_Id': ['t1', 't2', 't1', 't2', 'ctrl', 'ctrl'],
+        'Is_Control': [False, False, False, False, True, True],
+        'Metric': ['CTR'] * 6,
+        'Ratio': [0.0, 0.0, 0.0, 0.0, np.nan, np.nan],
+        'Value': [0.51, 0.52, 0.01, 0.02, 0.5, 0.0],
+    })
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+      actual = confidence_interval_display.add_control_rows(
+          df, ['Country']
+      ).reset_index(drop=True)
+    self.assertEqual(stdout.getvalue(), '')
+    testing.assert_frame_equal(expected, actual)
+
+  def test_get_formatted_df_auto_decide_control_vals_skips_inconsistent_slice(
+      self,
+  ):
+    df = pd.DataFrame({
+        'CI_Lower': [-1.0, -1.0, -1.0, -1.0],
+        'CI_Upper': [1.0, 1.0, 1.0, 1.0],
+        'Control_Value': [0.05, 0.95, 0.0, 1e-5],
+        'Country': ['GB', 'GB', 'US', 'US'],
+        'Experiment_Id': ['t1', 't2', 't1', 't2'],
+        'Metric': ['CTR', 'CTR', 'CTR', 'CTR'],
+        'Ratio': [0.0, 0.0, 0.0, 0.0],
+        'Value': [0.1, 0.2, 0.01, 0.02],
+    })
+    expected = pd.DataFrame(
+        {
+            'Country': ['GB', 'GB', 'US', 'US', 'US'],
+            'Experiment_Id': ['t1', 't2', 'ctrl', 't1', 't2'],
+            'CTR': [
+                (0.1, 0.0, -1.0, 1.0),
+                (0.2, 0.0, -1.0, 1.0),
+                (0.0, None, None, None),
+                (0.01, 0.0, -1.0, 1.0),
+                (0.02, 0.0, -1.0, 1.0),
+            ],
+        },
+        columns=['Country', 'Experiment_Id', 'CTR'],
+    )
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+      actual = confidence_interval_display.get_formatted_df(
+          df,
+          dims=['Country'],
+          aggregate_dimensions=False,
+          show_control=True,
+          ctrl_id='ctrl',
+          auto_decide_control_vals=True,
+          auto_add_description=False,
+          return_pre_agg_df=True,
+      )
+    testing.assert_frame_equal(expected, actual, check_names=False)
+    self.assertIn(
+        'Warning: Metric "CTR" of control ctrl in slice (\'GB\',) has'
+        ' inconsistent control values. Skip.',
+        stdout.getvalue(),
+    )
+    self.assertNotIn("('US',)", stdout.getvalue())
 
   def test_display_df_with_dimensions(self):
     expected = pd.DataFrame(

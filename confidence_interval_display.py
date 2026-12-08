@@ -597,15 +597,14 @@ def add_control_rows(df, dims):
       'Control_Value'
   ]
   control_vals = grp.agg(['max', 'min'])
-  thresh = 1**-5
-  ambiguous_vals = control_vals[control_vals['max'] -
-                                control_vals['min'] > thresh]
+  thresh = 1e-5
+  diff = control_vals['max'] - control_vals['min']
+  ambiguous_vals = control_vals[diff > thresh]
   msg = ('Warning: Metric "%s" of control %s in slice %s has inconsistent '
          'control values. Skip.')
   for k in ambiguous_vals.iterrows():
     print(msg % (k[0][0], k[0][1], k[0][2:]))
-  valid_ctrl = control_vals[control_vals['max'] -
-                            control_vals['min'] < thresh][['min']]
+  valid_ctrl = control_vals[diff <= thresh][['min']]
   valid_ctrl.reset_index(inplace=True)
   valid_ctrl['Experiment_Id'] = valid_ctrl['Control_Id']
   if valid_ctrl.shape[0]:
