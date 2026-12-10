@@ -20,6 +20,7 @@ from __future__ import print_function
 import copy
 import datetime
 import itertools
+import operator
 from typing import Any, Callable, Iterable, List, Optional, Sequence, Text, Union
 
 from meterstick import sql
@@ -97,6 +98,10 @@ def compute_on_beam(
 
 def to_sql(table, split_by=None):
   return lambda metric: metric.to_sql(table, split_by)
+
+
+def _neg(x, _):
+  return -x
 
 
 # Classes we built so caching across instances can be enabled with confidence.
@@ -1084,45 +1089,45 @@ class Metric(object):
     return fn(self)
 
   def __add__(self, other):
-    return CompositeMetric(lambda x, y: x + y, '{} + {}', (self, other))
+    return CompositeMetric(operator.add, '{} + {}', (self, other))
 
   def __radd__(self, other):
-    return CompositeMetric(lambda x, y: x + y, '{} + {}', (other, self))
+    return CompositeMetric(operator.add, '{} + {}', (other, self))
 
   def __sub__(self, other):
-    return CompositeMetric(lambda x, y: x - y, '{} - {}', (self, other))
+    return CompositeMetric(operator.sub, '{} - {}', (self, other))
 
   def __rsub__(self, other):
-    return CompositeMetric(lambda x, y: x - y, '{} - {}', (other, self))
+    return CompositeMetric(operator.sub, '{} - {}', (other, self))
 
   def __mul__(self, other):
-    return CompositeMetric(lambda x, y: x * y, '{} * {}', (self, other))
+    return CompositeMetric(operator.mul, '{} * {}', (self, other))
 
   def __rmul__(self, other):
-    return CompositeMetric(lambda x, y: x * y, '{} * {}', (other, self))
+    return CompositeMetric(operator.mul, '{} * {}', (other, self))
 
   def __neg__(self):
-    return CompositeMetric(lambda x, _: -x, '-{}', (self, -1))
+    return CompositeMetric(_neg, '-{}', (self, -1))
 
   def __div__(self, other):
-    return CompositeMetric(lambda x, y: x / y, '{} / {}', (self, other))
+    return CompositeMetric(operator.truediv, '{} / {}', (self, other))
 
   def __truediv__(self, other):
     return self.__div__(other)
 
   def __rdiv__(self, other):
-    return CompositeMetric(lambda x, y: x / y, '{} / {}', (other, self))
+    return CompositeMetric(operator.truediv, '{} / {}', (other, self))
 
   def __rtruediv__(self, other):
     return self.__rdiv__(other)
 
   def __pow__(self, other):
     if isinstance(other, float) and other == 0.5:
-      return CompositeMetric(lambda x, y: x**y, 'sqrt({})', (self, other))
-    return CompositeMetric(lambda x, y: x**y, '{} ^ {}', (self, other))
+      return CompositeMetric(operator.pow, 'sqrt({})', (self, other))
+    return CompositeMetric(operator.pow, '{} ^ {}', (self, other))
 
   def __rpow__(self, other):
-    return CompositeMetric(lambda x, y: x**y, '{} ^ {}', (other, self))
+    return CompositeMetric(operator.pow, '{} ^ {}', (other, self))
 
   def __eq__(self, other):
     if not isinstance(other, type(self)) or not isinstance(self, type(other)):
@@ -1569,7 +1574,8 @@ class CompositeMetric(Metric):
         children,
         where,
         name_tmpl,
-        additional_fingerprint_attrs=['name_tmpl'])
+        additional_fingerprint_attrs=['name_tmpl', 'op', 'columns'],
+    )
     self.op = op
     self.columns = rename_columns
 
@@ -1802,35 +1808,61 @@ class CompositeMetric(Metric):
     # Make Sum(x) / Count(x) indistinguishable to Mean(x) in cache.
     s = self.children[0]
     c = self.children[1]
-    if isinstance(s, Sum) and isinstance(
-        c, Count) and s.var == c.var and s.where == c.where and not c.distinct:
-      return Mean(s.var, where=s.where_).get_fingerprint(attr_to_exclude)
+    if (
+        self.__class__ is CompositeMetric
+        and self.op is operator.truediv
+        and self.name_tmpl == '{} / {}'
+        and self.columns is None
+        and not self.extra_split_by
+        and self.extra_index == self.extra_split_by
+        and s.__class__ is Sum
+        and c.__class__ is Count
+        and s.var == c.var
+        and s.where == c.where
+        and not s.where_
+        and not c.where_
+        and not c.distinct
+        and not s.extra_split_by
+        and not c.extra_split_by
+        and s.extra_index == s.extra_split_by
+        and c.extra_index == c.extra_split_by
+    ):
+      return Mean(s.var, where=self.where_).get_fingerprint(attr_to_exclude)
     return super(CompositeMetric, self).get_fingerprint(attr_to_exclude)
 
 
 class Ratio(CompositeMetric):
   """Syntactic sugar for Sum('A') / Sum('B')."""
 
-  def __init__(self,
-               numerator: Text,
-               denominator: Text,
-               name: Optional[Text] = None,
-               where: Optional[Text] = None):
+  def __init__(
+      self,
+      numerator: Text,
+      denominator: Text,
+      name: Optional[Text] = None,
+      where: Optional[Text] = None,
+  ):
     super(Ratio, self).__init__(
-        lambda x, y: x / y,
-        '{} / {}', (Sum(numerator), Sum(denominator)),
-        where=where)
+        operator.truediv,
+        '{} / {}',
+        (Sum(numerator), Sum(denominator)),
+        where=where,
+    )
     self.numerator = numerator
     self.denominator = denominator
     self.name = name or self.name
 
   def get_fingerprint(self, attr_to_exclude=()):
     # Make the fingerprint same as the equivalent CompositeMetric for caching.
+    if self.__class__ is not Ratio:
+      return super(CompositeMetric, self).get_fingerprint(attr_to_exclude)
     c0 = self.children[0]
     c1 = self.children[1]
     assert isinstance(c0, Metric) and isinstance(c1, Metric)
-    util = c0 / c1
-    util.where = self.where_
+    util = CompositeMetric(self.op, self.name_tmpl, (c0, c1))
+    util.where_ = self.where_
+    util.columns = self.columns
+    util.extra_split_by = self.extra_split_by
+    util.extra_index = self.extra_index
     return util.get_fingerprint(attr_to_exclude)
 
 

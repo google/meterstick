@@ -18,6 +18,7 @@ from __future__ import print_function
 
 import copy
 import inspect
+import operator
 from unittest import mock
 
 from absl.testing import absltest
@@ -459,7 +460,7 @@ class TestMetricsMiscellaneous(absltest.TestCase):
       _ = m.child
 
 
-class TestCompositeMetric(absltest.TestCase):
+class TestCompositeMetric(parameterized.TestCase):
   """Tests for composition of two metrics."""
 
   df = pd.DataFrame({'X': [0, 1, 2, 3], 'Y': [0, 1, 1, 2]})
@@ -655,6 +656,52 @@ class TestCompositeMetric(absltest.TestCase):
     output = (metrics.MetricList((a, b)) / (a + b)).compute_on(df)
     expected = pd.DataFrame(
         [[0.25, 0.75]], columns=['sum(x) / sum(x) + sum(x)'] * 2
+    )
+    testing.assert_frame_equal(output, expected)
+
+  def test_distinct_operators_with_mean_in_metriclist(self):
+    df = pd.DataFrame({'x': [2.0, 4.0], 'y': [0, 1]})
+    output = metrics.MetricList([
+        metrics.Mean('x'),
+        metrics.Sum('x') + metrics.Count('x'),
+        metrics.Sum('x') - metrics.Count('x'),
+        metrics.Sum('x') * metrics.Count('x'),
+        metrics.Sum('x') ** metrics.Count('x'),
+    ]).compute_on(df)
+    expected = pd.DataFrame({
+        'mean(x)': [3.0],
+        'sum(x) + count(x)': [8.0],
+        'sum(x) - count(x)': [4.0],
+        'sum(x) * count(x)': [12.0],
+        'sum(x) ^ count(x)': [36.0],
+    })
+    testing.assert_frame_equal(output, expected)
+
+  @parameterized.named_parameters(
+      ('add', lambda: metrics.Sum('X') + metrics.Sum('Y')),
+      ('sub', lambda: metrics.Sum('X') - metrics.Sum('Y')),
+      ('mul', lambda: metrics.Sum('X') * metrics.Sum('Y')),
+      ('truediv', lambda: metrics.Sum('X') / metrics.Sum('Y')),
+      ('pow', lambda: metrics.Sum('X') ** metrics.Sum('Y')),
+      ('sqrt', lambda: metrics.Sum('X') ** 0.5),
+      ('neg', lambda: -metrics.Sum('X')),
+      ('ratio', lambda: metrics.Ratio('X', 'Y')),
+  )
+  def test_operator_equality_and_hash(self, build_fn):
+    m1 = build_fn()
+    m2 = build_fn()
+    self.assertEqual(m1, m2)
+    self.assertEqual(hash(m1), hash(m2))
+    self.assertEqual(m1.get_fingerprint(), m2.get_fingerprint())
+
+  def test_ratio_where(self):
+    df = pd.DataFrame({'x': [1.0, 2.0, 10.0], 'y': [1.0, 2.0, 5.0]})
+    output = metrics.MetricList([
+        metrics.Ratio('x', 'y'),
+        metrics.Ratio('x', 'y', name='filtered', where='x > 2'),
+    ]).compute_on(df)
+    expected = pd.DataFrame(
+        {'sum(x) / sum(y)': [13.0 / 8.0], 'filtered': [2.0]}
     )
     testing.assert_frame_equal(output, expected)
 
@@ -1045,6 +1092,258 @@ class TestCaching(parameterized.TestCase):
         )),
     )
     self.assertEmpty(set(metrics.BUILT_INS).difference(all_classes))
+
+  def test_filtered_sum_div_count_does_not_collide_with_mean(self):
+    df = pd.DataFrame({'x': [1.0, 2.0, 10.0, 20.0], 'y': [0, 0, 1, 1]})
+    filtered = (
+        metrics.Sum('x', where='y > 0') / metrics.Count('x', where='y > 0')
+    ).set_name('filtered_mean')
+    expected = pd.DataFrame({'mean(x)': [8.25], 'filtered_mean': [15.0]})
+
+    py_output = metrics.MetricList([metrics.Mean('x'), filtered]).compute_on(df)
+    testing.assert_frame_equal(py_output, expected)
+    self.assertNotEqual(
+        metrics.Mean('x').wrap_cache_key('k'),
+        filtered.wrap_cache_key('k'),
+    )
+
+  def test_composite_metric_unfiltered_matches_mean_fingerprint(self):
+    unfiltered = metrics.Sum('x') / metrics.Count('x')
+    self.assertEqual(
+        unfiltered.get_fingerprint(), metrics.Mean('x').get_fingerprint()
+    )
+    self.assertEqual(
+        unfiltered.get_fingerprint(['id']),
+        metrics.Mean('x').get_fingerprint(['id']),
+    )
+
+  def test_composite_metric_top_where_matches_filtered_mean_fingerprint(self):
+    unfiltered = metrics.Sum('x') / metrics.Count('x')
+    filtered_top = metrics.CompositeMetric(
+        operator.truediv,
+        '{} / {}',
+        (metrics.Sum('x'), metrics.Count('x')),
+        where='y > 0',
+    )
+    self.assertNotEqual(
+        filtered_top.get_fingerprint(), unfiltered.get_fingerprint()
+    )
+    self.assertEqual(
+        filtered_top.get_fingerprint(),
+        metrics.Mean('x', where='y > 0').get_fingerprint(),
+    )
+    self.assertNotEqual(
+        filtered_top.wrap_cache_key('k'), unfiltered.wrap_cache_key('k')
+    )
+
+  def test_composite_metric_where_compute_on_isolation(self):
+    df = pd.DataFrame({'x': [1.0, 15.0, 20.0], 'y': [0, 0, 1]})
+    unfiltered = metrics.Sum('x') / metrics.Count('x')
+    filtered_top = metrics.CompositeMetric(
+        operator.truediv,
+        '{} / {}',
+        (metrics.Sum('x'), metrics.Count('x')),
+        where='y > 0',
+    ).set_name('filtered_top')
+    combined = metrics.CompositeMetric(
+        operator.truediv,
+        '{} / {}',
+        (metrics.Sum('x', where='y > 0'), metrics.Count('x', where='y > 0')),
+        where='x > 10',
+    ).set_name('combined')
+    mean_x10 = metrics.Mean('x', name='mean_x10', where='x > 10')
+    self.assertNotEqual(
+        combined.wrap_cache_key('k'), mean_x10.wrap_cache_key('k')
+    )
+    actual = metrics.MetricList(
+        [unfiltered, filtered_top, mean_x10, combined]
+    ).compute_on(df)
+    expected = pd.DataFrame({
+        'sum(x) / count(x)': [12.0],
+        'filtered_top': [20.0],
+        'mean_x10': [17.5],
+        'combined': [20.0],
+    })
+    testing.assert_frame_equal(actual, expected)
+
+  def test_composite_metric_rename_columns_fingerprint(self):
+    mean_fp = metrics.Mean('x').get_fingerprint()
+    base_comp_fp = (metrics.Sum('x') / metrics.Count('x')).get_fingerprint()
+    renamed_list = (metrics.Sum('x') / metrics.Count('x')).rename_columns(
+        ['custom']
+    )
+    renamed_index = (metrics.Sum('x') / metrics.Count('x')).rename_columns(
+        pd.Index(['custom'])
+    )
+    renamed_multi = (metrics.Sum('x') / metrics.Count('x')).rename_columns(
+        pd.MultiIndex.from_tuples([('a', 'b')])
+    )
+
+    self.assertNotEqual(renamed_list.get_fingerprint(), mean_fp)
+    self.assertNotEqual(renamed_list.get_fingerprint(), base_comp_fp)
+    self.assertEqual(
+        renamed_list.get_fingerprint(), renamed_index.get_fingerprint()
+    )
+    self.assertNotEqual(renamed_multi.get_fingerprint(), mean_fp)
+    self.assertNotEqual(
+        renamed_multi.get_fingerprint(), renamed_list.get_fingerprint()
+    )
+    _ = hash(renamed_multi.get_fingerprint())
+
+  def test_composite_metric_rename_columns_in_metric_list(self):
+    df = pd.DataFrame({'x': [1.0, 2.0, 3.0, 4.0], 'y': ['a', 'a', 'b', 'b']})
+    renamed = (metrics.Sum('x') / metrics.Count('x')).rename_columns(['custom'])
+    output = metrics.MetricList([metrics.Mean('x'), renamed]).compute_on(
+        df, split_by='y'
+    )
+    expected = pd.DataFrame(
+        {'mean(x)': [1.5, 3.5], 'custom': [1.5, 3.5]},
+        index=pd.Index(['a', 'b'], name='y'),
+    )
+    testing.assert_frame_equal(output, expected)
+
+  @parameterized.named_parameters(
+      ('custom_name_tmpl', operator.truediv, '{} per {}'),
+      ('different_op_floordiv', operator.floordiv, '{} / {}'),
+  )
+  def test_composite_metric_non_mean_op_or_tmpl_does_not_collapse(
+      self, op, name_tmpl
+  ):
+    m = metrics.CompositeMetric(
+        op, name_tmpl, (metrics.Sum('X'), metrics.Count('X'))
+    )
+    self.assertNotEqual(
+        m.get_fingerprint(), metrics.Mean('X').get_fingerprint()
+    )
+
+  def test_composite_metric_op_fingerprint_and_compute_isolation(self):
+    m_add = metrics.CompositeMetric(
+        lambda a, b: a + b, '{} op {}', (metrics.Sum('X'), metrics.Sum('Y'))
+    ).set_name('add')
+    m_mul = metrics.CompositeMetric(
+        lambda a, b: a * b, '{} op {}', (metrics.Sum('X'), metrics.Sum('Y'))
+    ).set_name('mul')
+    self.assertNotEqual(m_add.get_fingerprint(), m_mul.get_fingerprint())
+    self.assertNotEqual(m_add, m_mul)
+
+    df = pd.DataFrame({'X': [2.0, 3.0], 'Y': [4.0, 5.0]})
+    output = metrics.MetricList([m_add, m_mul]).compute_on(df)
+    expected = pd.DataFrame({'add': [14.0], 'mul': [45.0]})
+    testing.assert_frame_equal(output, expected)
+
+  @parameterized.named_parameters(
+      ('parent_split_and_index', True, True, False),
+      ('parent_index_only', False, True, False),
+      ('children_split_and_index', False, False, True),
+  )
+  def test_composite_metric_extra_dims_do_not_collapse_to_mean(
+      self, set_parent_split, set_parent_idx, set_child_dims
+  ):
+    s = metrics.Sum('X')
+    c = metrics.Count('X')
+    if set_child_dims:
+      s.extra_split_by = ['grp']
+      s.extra_index = ['grp']
+      c.extra_split_by = ['grp']
+      c.extra_index = ['grp']
+    m = s / c
+    if set_parent_split:
+      m.extra_split_by = ['grp']
+    if set_parent_idx:
+      m.extra_index = ['grp']
+    self.assertNotEqual(
+        m.get_fingerprint(), metrics.Mean('X').get_fingerprint()
+    )
+
+  def test_ratio_distinct_attribute_fingerprints(self):
+    r_base = metrics.Ratio('X', 'Y')
+    r_where = metrics.Ratio('X', 'Y', where='X > 0.5')
+    r_cols = metrics.Ratio('X', 'Y').rename_columns(['custom'])
+    r_cols_idx = metrics.Ratio('X', 'Y').rename_columns(pd.Index(['custom']))
+    r_split = metrics.Ratio('X', 'Y')
+    r_split.extra_split_by = ['grp']
+    r_split.extra_index = ['grp']
+    r_idx = metrics.Ratio('X', 'Y')
+    r_idx.extra_split_by = ['grp']
+    r_idx.extra_index = []
+
+    distinct = [r_base, r_where, r_cols, r_split, r_idx]
+    self.assertLen({m.get_fingerprint() for m in distinct}, len(distinct))
+    self.assertEqual(r_cols.get_fingerprint(), r_cols_idx.get_fingerprint())
+
+  @parameterized.named_parameters(
+      (
+          'where',
+          lambda: metrics.Ratio('X', 'Y', where='X > 0.5'),
+          lambda: metrics.CompositeMetric(
+              operator.truediv,
+              '{} / {}',
+              (metrics.Sum('X'), metrics.Sum('Y')),
+              where='X > 0.5',
+          ),
+      ),
+      (
+          'rename_columns',
+          lambda: metrics.Ratio('X', 'Y').rename_columns(['custom']),
+          lambda: (metrics.Sum('X') / metrics.Sum('Y')).rename_columns(
+              ['custom']
+          ),
+      ),
+  )
+  def test_ratio_matches_composite_metric_fingerprint(
+      self, ratio_fn, composite_fn
+  ):
+    self.assertEqual(
+        ratio_fn().get_fingerprint(), composite_fn().get_fingerprint()
+    )
+
+  def test_ratio_rename_columns_in_metric_list(self):
+    df_split = pd.DataFrame({'X': [1.0, 2.0], 'Y': [2.0, 4.0], 'g': ['a', 'b']})
+    actual = metrics.MetricList([
+        metrics.Ratio('X', 'Y'),
+        metrics.Ratio('X', 'Y').rename_columns(['custom']),
+    ]).compute_on(df_split, split_by='g')
+    expected = pd.DataFrame(
+        {'sum(X) / sum(Y)': [0.5, 0.5], 'custom': [0.5, 0.5]},
+        index=pd.Index(['a', 'b'], name='g'),
+    )
+    testing.assert_frame_equal(actual, expected)
+
+  def test_ratio_subclass_fingerprint_and_compute_isolation(self):
+    class CustomRatio(metrics.Ratio):
+
+      def __init__(self, num, denom, name=None):
+        super().__init__(num, denom, name=name)
+        self.op = lambda a, b: np.nan if b == 0 else a / b
+
+    custom_r = CustomRatio('X', 'Z', name='custom')
+    self.assertNotEqual(
+        custom_r.get_fingerprint(), metrics.Ratio('X', 'Z').get_fingerprint()
+    )
+    df_zero = pd.DataFrame({'X': [1.0], 'Z': [0.0]})
+    output = metrics.MetricList([metrics.Ratio('X', 'Z'), custom_r]).compute_on(
+        df_zero
+    )
+    expected = pd.DataFrame({'sum(X) / sum(Z)': [np.inf], 'custom': [np.nan]})
+    testing.assert_frame_equal(output, expected)
+
+  def test_composite_metric_subclass_does_not_collapse_to_mean(self):
+    class CustomSum(metrics.Sum):
+      pass
+
+    class CustomComposite(metrics.CompositeMetric):
+      pass
+
+    mean_fp = metrics.Mean('X').get_fingerprint()
+    self.assertNotEqual(
+        (CustomSum('X') / metrics.Count('X')).get_fingerprint(), mean_fp
+    )
+    self.assertNotEqual(
+        CustomComposite(
+            operator.truediv, '{} / {}', (metrics.Sum('X'), metrics.Count('X'))
+        ).get_fingerprint(),
+        mean_fp,
+    )
 
 
 if __name__ == '__main__':
