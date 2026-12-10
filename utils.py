@@ -217,15 +217,19 @@ def get_global_filter(metric) -> sql.Filters:
   global_filter = sql.Filters()
   if metric.where:
     global_filter.add(metric.where_)
-  # Filters inside resampling Operations shound not be considered global.
-  if type(metric).__name__ in ('Jackknife', 'Bootstrap'):
+  # Filters inside resampling Operations shouldn't be considered global.
+  if (
+      getattr(metric, '_blocks_global_filter', False)
+      or callable(getattr(metric, 'get_samples', None))
+      or type(metric).__name__ in ('Jackknife', 'Bootstrap', 'PoissonBootstrap')
+  ):
     return global_filter
   children_filters = [
       set(get_global_filter(c)) for c in metric.children if is_metric(c)
   ]
   if children_filters:
     shared_filter = set.intersection(*children_filters)
-    global_filter.add(shared_filter)
+    global_filter.add(sorted(shared_filter, key=str))
   return global_filter
 
 

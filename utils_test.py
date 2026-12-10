@@ -452,6 +452,147 @@ class UtilsTest(absltest.TestCase):
     self.assertEqual(utils.get_name(UnnamedObj()), 'fallback_str')
 
 
+class GetGlobalFilterTest(parameterized.TestCase):
+
+  @staticmethod
+  def _child():
+    return metrics.Sum('x', where='x > 0')
+
+  @staticmethod
+  def _build_case(kind):
+    child = GetGlobalFilterTest._child()
+    if kind == 'poisson_bootstrap_with_where':
+      return operations.PoissonBootstrap('u', child, where='y > 0')
+    if kind == 'poisson_bootstrap_no_where':
+      return operations.PoissonBootstrap(None, child)
+    if kind in ('callable_ci_with_where', 'callable_ci_no_where'):
+      cls = type(
+          '_CustomMetricWithCI',
+          (operations.MetricWithCI,),
+          {'get_samples': lambda self, df, split_by=None: ()},
+      )
+      where = 'y > 0' if kind == 'callable_ci_with_where' else None
+      return cls('u' if where else None, child, where=where)
+    if kind in ('callable_op_with_where', 'callable_op_no_where'):
+      cls = type(
+          '_CustomResamplingOp',
+          (operations.Operation,),
+          {'get_samples': lambda self, df, split_by=None: ()},
+      )
+      where = 'y > 0' if kind == 'callable_op_with_where' else None
+      return cls(child, where=where)
+    if kind == 'callable_metric_with_where':
+      cls = type(
+          '_CustomResamplingMetric',
+          (metrics.Metric,),
+          {'get_samples': lambda self, df, split_by=None: ()},
+      )
+      return cls(children=child, where='y > 0')
+    if kind in ('blocking_class_with_where', 'blocking_class_no_where'):
+      cls = type(
+          '_BlockingMetric',
+          (metrics.Metric,),
+          {'_blocks_global_filter': True},
+      )
+      where = 'y > 0' if kind == 'blocking_class_with_where' else None
+      return cls(children=child, where=where)
+    if kind == 'blocking_instance':
+      m = operations.Operation(child)
+      m._blocks_global_filter = True
+      return m
+    if kind == 'metric_list_with_poisson_bootstrap':
+      return metrics.MetricList([
+          operations.PoissonBootstrap('u', child),
+          metrics.Sum('y', where='x > 0'),
+      ])
+    if kind == 'non_callable_op_class':
+      cls = type(
+          '_NonCallableGetSamplesOp',
+          (operations.Operation,),
+          {'get_samples': 123},
+      )
+      return cls(child, where='y > 0')
+    if kind == 'non_callable_metric_class':
+      cls = type(
+          '_NonCallableGetSamplesMetric',
+          (metrics.Metric,),
+          {'get_samples': None},
+      )
+      return cls(children=child, where='y > 0')
+    if kind == 'non_callable_op_instance':
+      m = operations.Operation(child)
+      m.get_samples = None
+      return m
+    if kind == 'non_callable_metric_instance':
+      m = metrics.Metric(children=child)
+      m.get_samples = 123
+      return m
+    if kind == 'percent_change':
+      return operations.PercentChange('cond', 'A', child, where='y > 0')
+    if kind == 'absolute_change':
+      return operations.AbsoluteChange('cond', 'A', child, where='y > 0')
+    raise ValueError(f'Unknown test case kind: {kind}')
+
+  @parameterized.named_parameters(
+      (
+          'poisson_bootstrap_with_where',
+          'poisson_bootstrap_with_where',
+          ['y > 0'],
+      ),
+      ('poisson_bootstrap_no_where', 'poisson_bootstrap_no_where', []),
+      ('callable_ci_with_where', 'callable_ci_with_where', ['y > 0']),
+      ('callable_ci_no_where', 'callable_ci_no_where', []),
+      ('callable_op_with_where', 'callable_op_with_where', ['y > 0']),
+      ('callable_op_no_where', 'callable_op_no_where', []),
+      ('callable_metric_with_where', 'callable_metric_with_where', ['y > 0']),
+      ('blocking_class_with_where', 'blocking_class_with_where', ['y > 0']),
+      ('blocking_class_no_where', 'blocking_class_no_where', []),
+      ('blocking_instance', 'blocking_instance', []),
+      (
+          'metric_list_with_poisson_bootstrap',
+          'metric_list_with_poisson_bootstrap',
+          [],
+      ),
+  )
+  def test_blocks_child_filter_propagation(self, kind, expected_where):
+    res = utils.get_global_filter(self._build_case(kind))
+    self.assertEqual(res.where, expected_where)
+    self.assertEqual(list(res), expected_where)
+    self.assertEqual(bool(res), bool(expected_where))
+
+  @parameterized.named_parameters(
+      ('non_callable_op_class', 'non_callable_op_class', ['x > 0', 'y > 0']),
+      (
+          'non_callable_metric_class',
+          'non_callable_metric_class',
+          ['x > 0', 'y > 0'],
+      ),
+      ('non_callable_op_instance', 'non_callable_op_instance', ['x > 0']),
+      (
+          'non_callable_metric_instance',
+          'non_callable_metric_instance',
+          ['x > 0'],
+      ),
+      ('percent_change', 'percent_change', ['x > 0', 'y > 0']),
+      ('absolute_change', 'absolute_change', ['x > 0', 'y > 0']),
+  )
+  def test_propagates_child_filters(self, kind, expected_where):
+    res = utils.get_global_filter(self._build_case(kind))
+    self.assertEqual(res.where, expected_where)
+
+  def test_metric_list_sorts_intersected_child_filters(self):
+    ml = metrics.MetricList(
+        [
+            metrics.Sum('x', where=('x > 0', 'z > 0', 'a > 0')),
+            metrics.Count('y', where=('y > 0', 'z > 0', 'a > 0')),
+        ],
+        where='w > 0',
+    )
+    res_ml = utils.get_global_filter(ml)
+    self.assertEqual(res_ml.where, ['a > 0', 'w > 0', 'z > 0'])
+    self.assertEqual(list(res_ml), ['w > 0', 'a > 0', 'z > 0'])
+
+
 class CacheKeyTest(parameterized.TestCase):
 
   def test_eq_distinguishes_hash_collisions(self):
