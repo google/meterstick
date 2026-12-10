@@ -300,7 +300,53 @@ class UtilsTest(absltest.TestCase):
         operations.AbsoluteChange('g2', 1, s),
     ))
     actual = utils.get_extra_split_by(m, True)
-    self.assertEqual(set(actual), set(('g', 'g2')))
+    self.assertEqual(actual, ('g', 'g2'))
+
+    m_reversed = metrics.MetricList((
+        operations.AbsoluteChange('g2', 1, s),
+        operations.AbsoluteChange('g', 0, s),
+    ))
+    self.assertEqual(utils.get_extra_split_by(m_reversed, True), ('g2', 'g'))
+
+  def test_get_extra_split_by_return_superset_deduplicates_in_order(self):
+    children = metrics.MetricList((
+        metrics.Sum('z'),
+        operations.MH('foo', 'f', 'bar', metrics.Ratio('a', 'b')),
+        operations.AbsoluteChange('bar', 0, metrics.Sum('c')),
+        operations.AbsoluteChange('g2', 1, metrics.Sum('d')),
+        operations.MH('bar', 'b', 'baz', metrics.Ratio('a', 'b')),
+    ))
+    self.assertEqual(
+        utils.get_extra_split_by(children, True),
+        ('foo', 'bar', 'g2', 'baz'),
+    )
+
+  def test_get_extra_split_by_return_superset_nested_order(self):
+    nested = metrics.MetricList((
+        operations.AbsoluteChange('bar', 0, metrics.Sum('c')),
+        metrics.MetricList((
+            operations.MH('foo', 'f', 'bar', metrics.Ratio('a', 'b')),
+            operations.AbsoluteChange('g2', 1, metrics.Sum('d')),
+        )),
+    ))
+    self.assertEqual(
+        utils.get_extra_split_by(nested, True),
+        ('bar', 'foo', 'g2'),
+    )
+
+  def test_get_extra_split_by_return_superset_prepends_parent(self):
+    with_parent = operations.AbsoluteChange(
+        'parent',
+        'p0',
+        metrics.MetricList((
+            operations.MH('foo', 'f', 'bar', metrics.Ratio('a', 'b')),
+            operations.AbsoluteChange('g2', 1, metrics.Sum('d')),
+        )),
+    )
+    self.assertEqual(
+        utils.get_extra_split_by(with_parent, True),
+        ('parent', 'foo', 'bar', 'g2'),
+    )
 
   def test_get_extra_split_by_raises(self):
     mh = operations.MH('foo', 'f', 'bar', metrics.Ratio('a', 'b'))

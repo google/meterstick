@@ -180,9 +180,10 @@ def get_extra_split_by(metric, return_superset=False):
   if len(set(children_idx)) > 1:
     if not return_superset:
       raise ValueError('Incompatible split_by!')
-    children_idx_superset = set()
-    children_idx_superset.update(*children_idx)
-    children_idx = [list(children_idx_superset)]
+    ordered_superset = {}
+    for idxs in children_idx:
+      ordered_superset.update(dict.fromkeys(idxs))
+    children_idx = [list(ordered_superset)]
   if children_idx:
     extra_split_by += list(children_idx[0])
   return tuple(extra_split_by)
