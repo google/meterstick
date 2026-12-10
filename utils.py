@@ -496,16 +496,25 @@ def adjust_slices_for_loo(
      1     A   foo   10
      2     A   foo   20
      2     A   bar   30
-     2     B   bar   40,
+     2     B   bar   40
+     3     C   baz   50,
   the bucket_res of
-  Jackknife('unit', PercentChange('cond', 'foo', Sum('X'))
-    ).compute_on(data, 'grp') won't have slice 1 * A * bar but we should have it
-  in the leave-unit-1-out result.
+  Jackknife(
+      'unit', PercentChange('cond', 'foo', Sum('X', where='cond != "baz"'))
+  ).compute_on(data, 'grp') won't have slice A * 1 * bar (since unit 1 has no
+  bar row) or any grp C slices (filtered out by where), so we should include
+  A * 1 * bar in the leave-unit-1-out result without fabricating grp C slices.
   The procedure to get the correct indexes for LOO is that
-  1. For each split_by group, find all the unique Jackknife unit values.
-  2. For each unit, i, find all the slices remained in the levels added by
-  Operations, if any, in the leave-unit-i-out bucket_res. The
-  split_by slice * i * operation slice are what we need to include in the LOO.
+  1. For each split_by group, find all the unique Jackknife unit values in df.
+  2. Inner-join on split_by with the slices remaining in bucket_res and filter
+  to valid non-null unit pairs where unit_i != unit_j. Each surviving
+  split_by * i * operation slice is included in the leave-unit-i-out result.
+  An inner join is required here because a split_by group absent from
+  bucket_res (like grp C above) would otherwise remain under an outer join with
+  NaN for the bucket_res unit and operation columns, and unit_i != NaN evaluates
+  to True, fabricating phantom NaN operation slices. Similarly, sparse groups
+  present in only one unit (like grp B in unit 2) fail unit_i != unit_j and
+  are excluded.
 
   Args:
     bucket_res: The first level of its indexes is the unit to Jackknife on,
@@ -518,22 +527,22 @@ def adjust_slices_for_loo(
     A pd.Series that has the same index names as bucket_res, but with some
     levels removed and/or added.
   """
-  split_by = split_by or []
-  indexes = bucket_res.index.names
+  split_by = list(split_by) if split_by else []
+  indexes = list(bucket_res.index.names)
   unit_and_operation_lvl = indexes[len(split_by) :]
   operation_lvl = unit_and_operation_lvl[1:]
   split_by_and_unit = indexes[: len(split_by) + 1]
   unit = split_by_and_unit[-1]
-  expected_units = (
-      df.groupby(split_by_and_unit, observed=True).first().iloc[:, [0]]
-  )
+  expected_units_idx = df.groupby(split_by_and_unit, observed=True).size().index
   if not operation_lvl:
-    return bucket_res.reindex(expected_units.index, fill_value=0)
+    return bucket_res.reindex(expected_units_idx, fill_value=0)
 
-  expected_units = expected_units.reset_index(unit)[[unit]]
+  expected_units = expected_units_idx.to_frame(index=False)
+  if split_by:
+    expected_units = expected_units.set_index(split_by)
   b = bucket_res.reset_index(unit_and_operation_lvl)
   suffix = '_meterstick'
-  while any((c.endswith(suffix) for c in b.columns)) or suffix == unit:
+  while any(str(c).endswith(suffix) for c in b.columns) or suffix == unit:
     suffix += '_'
   on = split_by
   if not on:
@@ -541,11 +550,16 @@ def adjust_slices_for_loo(
     b[suffix] = 1
     on = suffix
   cross_joined = expected_units.merge(
-      b, on=on, how='outer', suffixes=('', suffix)
+      b, on=on, how='inner', suffixes=('', suffix)
+  )
+  valid = (
+      cross_joined[unit].notna()
+      & cross_joined[f'{unit}{suffix}'].notna()
+      & (cross_joined[unit] != cross_joined[f'{unit}{suffix}'])
   )
   expected_slices = (
-      cross_joined[cross_joined[unit] != cross_joined[f'{unit}{suffix}']]
-      .set_index(unit_and_operation_lvl, append=split_by)
+      cross_joined[valid]
+      .set_index(unit_and_operation_lvl, append=bool(split_by))
       .index.drop_duplicates()
   )
   return bucket_res.reindex(expected_slices, fill_value=0)

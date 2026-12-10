@@ -87,6 +87,131 @@ class UtilsTest(absltest.TestCase):
                                 names=('grp', 'unit', 'op')))
     testing.assert_frame_equal(output, expected)
 
+  def test_adjust_slices_for_loo_no_extra_columns_in_df_no_splitby(self):
+    df = pd.DataFrame({'unit': list('abc')})
+    bucket_res = pd.DataFrame(
+        {'x': [2, 3]}, index=pd.Index(['b', 'c'], name='unit')
+    )
+    output = utils.adjust_slices_for_loo(bucket_res, df, [])
+    expected = pd.DataFrame(
+        {'x': [0, 2, 3]}, index=pd.Index(['a', 'b', 'c'], name='unit')
+    )
+    testing.assert_frame_equal(output, expected)
+
+  def test_adjust_slices_for_loo_no_extra_columns_in_df_with_splitby(self):
+    df_op = pd.DataFrame({'grp': ['a', 'a', 'b'], 'unit': [1, 2, 3]})
+    bucket_res_op = pd.DataFrame(
+        {'x': [10, 20]},
+        index=pd.MultiIndex.from_tuples(
+            [('a', 2, 'op1'), ('b', 3, 'op2')], names=['grp', 'unit', 'op']
+        ),
+    )
+    output_op = utils.adjust_slices_for_loo(bucket_res_op, df_op, ['grp'])
+    expected_op = pd.DataFrame(
+        {'x': [0]},
+        index=pd.MultiIndex.from_tuples(
+            [('a', 1, 'op1')], names=['grp', 'unit', 'op']
+        ),
+    )
+    testing.assert_frame_equal(output_op, expected_op)
+
+  def test_adjust_slices_for_loo_unnamed_series_no_splitby(self):
+    df = pd.DataFrame({'unit': list('abb'), 'op': list('bbc'), 'x': [1, 2, 3]})
+    bucket_res = df[df.unit != 'a'].groupby(['unit', 'op'])['x'].sum()
+    bucket_res.name = None
+    output = utils.adjust_slices_for_loo(bucket_res, df, [])
+    expected = pd.Series(
+        [0, 0],
+        index=pd.MultiIndex.from_tuples(
+            (('a', 'b'), ('a', 'c')), names=('unit', 'op')
+        ),
+        name=None,
+    )
+    testing.assert_series_equal(output, expected)
+
+  def test_adjust_slices_for_loo_unnamed_series_with_splitby(self):
+    df_grp = pd.DataFrame({
+        'grp': list('aaabbb'),
+        'op': ['x', 'x', 'y', 'y', 'z', 'z'],
+        'unit': [1, 2, 3, 2, 3, 2],
+        'x': range(1, 7),
+    })
+    bucket_res_grp = (
+        df_grp[df_grp.unit != 1].groupby(['grp', 'unit', 'op'])['x'].sum()
+    )
+    bucket_res_grp.name = None
+    output_grp = utils.adjust_slices_for_loo(bucket_res_grp, df_grp, ['grp'])
+    expected_grp = pd.Series(
+        [0, 0, 0, 0, 6, 0, 5],
+        index=pd.MultiIndex.from_tuples(
+            (
+                ('a', 1, 'x'),
+                ('a', 1, 'y'),
+                ('a', 2, 'y'),
+                ('a', 3, 'x'),
+                ('b', 2, 'z'),
+                ('b', 3, 'y'),
+                ('b', 3, 'z'),
+            ),
+            names=('grp', 'unit', 'op'),
+        ),
+        name=None,
+    )
+    testing.assert_series_equal(output_grp, expected_grp)
+
+  def test_adjust_slices_for_loo_missing_splitby_slice_not_fabricated(self):
+    df = pd.DataFrame({
+        'grp': ['a', 'a', 'b', 'b'],
+        'unit': [1, 2, 1, 2],
+        'op': ['foo', 'foo', 'bar', 'bar'],
+        'x': [1, 2, 3, 4],
+    })
+    bucket_res = (
+        df[(df.grp == 'a') & (df.unit == 1)]
+        .groupby(['grp', 'unit', 'op'])[['x']]
+        .sum()
+    )
+    output = utils.adjust_slices_for_loo(bucket_res, df, ['grp'])
+    expected = pd.DataFrame(
+        {'x': [0]},
+        index=pd.MultiIndex.from_tuples(
+            [('a', 2, 'foo')], names=['grp', 'unit', 'op']
+        ),
+    )
+    testing.assert_frame_equal(output, expected)
+
+  def test_adjust_slices_for_loo_empty_bucket_res_preserved(self):
+    df = pd.DataFrame({
+        'grp': ['a', 'a', 'b', 'b'],
+        'unit': [1, 2, 1, 2],
+        'op': ['foo', 'foo', 'bar', 'bar'],
+        'x': [1, 2, 3, 4],
+    })
+    empty_bucket_res = (
+        df[(df.grp == 'a') & (df.unit == 1)]
+        .groupby(['grp', 'unit', 'op'])[['x']]
+        .sum()
+        .iloc[0:0]
+    )
+    output_empty = utils.adjust_slices_for_loo(empty_bucket_res, df, ['grp'])
+    testing.assert_frame_equal(output_empty, empty_bucket_res)
+
+  def test_adjust_slices_for_loo_unit_named_meterstick_suffix(self):
+    df = pd.DataFrame(
+        {'_meterstick': list('abb'), 'op': list('bbc'), 'x': [1, 2, 3]}
+    )
+    bucket_res = (
+        df[df['_meterstick'] != 'a'].groupby(['_meterstick', 'op'])[['x']].sum()
+    )
+    output = utils.adjust_slices_for_loo(bucket_res, df, [])
+    expected = pd.DataFrame(
+        {'x': [0, 0]},
+        index=pd.MultiIndex.from_tuples(
+            (('a', 'b'), ('a', 'c')), names=('_meterstick', 'op')
+        ),
+    )
+    testing.assert_frame_equal(output, expected)
+
   def test_one_level_column_and_no_splitby_melt(self):
     unmelted = pd.DataFrame({'foo': [1], 'bar': [2]}, columns=['foo', 'bar'])
     expected = pd.DataFrame({'Value': [1, 2]}, index=['foo', 'bar'])
