@@ -1222,5 +1222,79 @@ class DisplayMetricsTest(absltest.TestCase):
     self.assertIn('id="meterstick"', mock_display.call_args[0][0].data)
 
 
+class HtmlEscapingTest(absltest.TestCase):
+
+  def test_html_escaping_div_and_span(self):
+    self.assertEqual(
+        confidence_interval_display._div('ok', 'a" onclick="x()'),
+        '<div class="a&quot; onclick=&quot;x()">ok</div>',
+    )
+    self.assertEqual(
+        confidence_interval_display._span('ok', '<cls>'),
+        '<span class="&lt;cls&gt;">ok</span>',
+    )
+
+  def test_html_escaping_metric_formatter(self):
+    fmt = confidence_interval_display.MetricFormatter()
+    self.assertIn('&lt;script&gt;', fmt(('<script>', None, None, None)))
+
+  def test_html_escaping_dimension_formatter(self):
+    dim_html = confidence_interval_display.dimension_formatter({
+        'Description': '<b>Bold</b>',
+        'Experiment_Id': '<exp>',
+        'Dim_0': 'US&UK',
+    })
+    self.assertNotIn('<b>', dim_html)
+    self.assertIn('&lt;b&gt;Bold&lt;/b&gt;', dim_html)
+    self.assertIn('&lt;exp&gt;', dim_html)
+    self.assertIn('US&amp;UK', dim_html)
+
+  def test_html_escaping_unaggregated_metadata(self):
+    df = pd.DataFrame({
+        'Country': ['U<S>', 'U<S>'],
+        'Experiment_Id': ['ctrl', '<exp>'],
+        'Description': ['<b>Base</b>', '<script>x</script>'],
+        'Metric': ['Clicks', 'Clicks'],
+        'Value': [10.0, 12.0],
+        'Ratio': [None, 0.2],
+        'CI_Lower': [None, 0.1],
+        'CI_Upper': [None, 0.3],
+    })
+    formatted = confidence_interval_display.get_formatted_df(
+        df,
+        dims='Country',
+        aggregate_dimensions=False,
+        ctrl_id='ctrl',
+        display_expr_info=True,
+    )
+    self.assertEqual(formatted.loc[0, 'Country'], '<div>U&lt;S&gt;</div>')
+    self.assertEqual(
+        formatted.loc[1, 'Experiment_Id'], '<div>&lt;exp&gt;</div>'
+    )
+    self.assertEqual(
+        formatted.loc[1, 'Description'],
+        '<div>&lt;script&gt;x&lt;/script&gt;</div>',
+    )
+
+  def test_html_escaping_display_formatted_df_headers(self):
+    df = pd.DataFrame({'<b>Col</b>': ['<div>v</div>']})
+    orig_cols = list(df.columns)
+    with _patch_ipython_display() as mock_disp:
+      confidence_interval_display.display_formatted_df(df)
+    self.assertEqual(list(df.columns), orig_cols)
+    rendered = mock_disp.call_args[0][0].data
+    self.assertNotIn('<b>Col</b>', rendered)
+    self.assertIn('&lt;b&gt;Col&lt;/b&gt;', rendered)
+
+  def test_display_formatted_df_escapes_multiindex_headers(self):
+    cols = pd.MultiIndex.from_tuples([('<a>', '<b>')], names=['<n>', None])
+    df = pd.DataFrame([['<div>1</div>']], columns=cols)
+    with _patch_ipython_display() as mock_disp:
+      confidence_interval_display.display_formatted_df(df)
+    rendered = mock_disp.call_args[0][0].data
+    self.assertIn('&lt;a&gt;', rendered)
+    self.assertIn('&lt;b&gt;', rendered)
+
+
 if __name__ == '__main__':
   absltest.main()

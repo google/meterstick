@@ -18,8 +18,9 @@ from __future__ import division
 from __future__ import print_function
 
 import copy
-
+import html
 import re
+
 import numpy as np
 import pandas as pd
 
@@ -314,13 +315,19 @@ def _pre_aggregate_df(
 
 def _div(s, class_name=None):
   if class_name:
-    return '<div class="%s">%s</div>' % (class_name, s)
+    return '<div class="%s">%s</div>' % (
+        html.escape(str(class_name), quote=True),
+        s,
+    )
   return '<div>%s</div>' % s
 
 
 def _span(s, class_name=None):
   if class_name:
-    return '<span class="%s">%s</span>' % (class_name, s)
+    return '<span class="%s">%s</span>' % (
+        html.escape(str(class_name), quote=True),
+        s,
+    )
   return '<span>%s</span>' % s
 
 
@@ -384,19 +391,19 @@ class MetricFormatter(object):
     val_format = self.form_lookup.get(form, form)
     unit = self.unit_lookup.get(form, '')
     if isinstance(val, str):
-      return val + ' ' + unit
-
-    if not is_ci:
+      res = val + ' ' + unit
+    elif not is_ci:
       if pd.isnull(val):
-        return 'N/A'
-      res = val_format.format(val) + unit
+        res = 'N/A'
+      else:
+        res = val_format.format(val) + unit
     else:
       ci_lower = 'N/A' if pd.isnull(val[0]) else val_format.format(val[0])
       ci_upper = 'N/A' if pd.isnull(val[1]) else val_format.format(val[1])
       res = '[{}, {}]'.format(ci_lower, ci_upper)
       if unit:
         res = res + ' ' + unit
-    return res
+    return html.escape(res, quote=True)
 
   def __call__(self, x, div=_div, span=_span, line_break_join=LINE_BREAK.join):
     """Format elements in x - the metric column, for meaningful display.
@@ -468,14 +475,23 @@ def dimension_formatter(x,
   """
   slice_cols = [s for s in x if s.startswith('Dim_')]  # Could be empty.
   slice_cols.sort(key=lambda x: int(x.replace('Dim_', '')))
-  slice_info = ' * '.join([str(x[s]) for s in slice_cols])
+  slice_info = ' * '.join(
+      [html.escape(str(x[s]), quote=True) for s in slice_cols]
+  )
   description = x.get('Description')
   expr_id = x.get('Experiment_Id')
   d = []
   if description:
-    d.append(span(description, 'ci-display-description-text'))
+    d.append(
+        span(
+            html.escape(str(description), quote=True),
+            'ci-display-description-text',
+        )
+    )
   if expr_id is not None:
-    d.append(span(expr_id, 'ci-display-experiment-id'))
+    d.append(
+        span(html.escape(str(expr_id), quote=True), 'ci-display-experiment-id')
+    )
   if slice_info:
     d.append(span(slice_info, 'ci-display-dimension'))
   return div(div(line_break_join(d)))
@@ -571,7 +587,9 @@ def _get_formatter(df,
   custom_formatter = {}
   for i, col in enumerate(df.columns):
     if col in dims + ['Experiment_Id', 'Is_Control', 'Description']:
-      custom_formatter[i] = '<div>{}</div>'.format
+      custom_formatter[i] = lambda v: (
+          f'<div>{html.escape(str(v), quote=True)}</div>'
+      )
     elif col == 'Dimensions':
       custom_formatter[i] = dimension_formatter
     else:
@@ -879,7 +897,36 @@ def display_formatted_df(formatted_df, extra_css=''):
 
   # Ensure HTML cells are not truncated while guaranteeing option restoration.
   with pd.option_context('display.max_colwidth', None):
-    df_html = formatted_df.to_html(
+    html_df = formatted_df.copy(deep=False)
+    if isinstance(html_df.columns, pd.MultiIndex):
+      escaped_names = [
+          None if name is None else html.escape(str(name), quote=True)
+          for name in html_df.columns.names
+      ]
+      html_df.columns = pd.MultiIndex.from_tuples(
+          [
+              tuple(html.escape(str(part), quote=True) for part in col)
+              for col in html_df.columns
+          ],
+          names=escaped_names,
+      )
+    else:
+      escaped_name = (
+          None
+          if html_df.columns.name is None
+          else html.escape(str(html_df.columns.name), quote=True)
+      )
+      html_df.columns = pd.Index(
+          [
+              tuple(html.escape(str(part), quote=True) for part in col)
+              if isinstance(col, tuple)
+              else html.escape(str(col), quote=True)
+              for col in html_df.columns
+          ],
+          name=escaped_name,
+          tupleize_cols=False,
+      )
+    df_html = html_df.to_html(
         escape=False,
         index=False,
         index_names=False,
