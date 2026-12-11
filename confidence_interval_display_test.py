@@ -23,6 +23,7 @@ import io
 import sys
 import types
 from unittest import mock
+
 from absl.testing import absltest
 from meterstick import confidence_interval_display
 import numpy as np
@@ -1220,6 +1221,82 @@ class DisplayMetricsTest(absltest.TestCase):
         confidence_interval_display.display_formatted_df(formatted_df)
     mock_display.assert_called_once()
     self.assertIn('id="meterstick"', mock_display.call_args[0][0].data)
+
+  def test_cow_no_input_mutation_and_order_sort(self):
+    df = DF_WITH_DIMENSIONS.copy()
+    snapshot = df.copy(deep=True)
+    with pd.option_context('mode.copy_on_write', True):
+      out = confidence_interval_display.get_formatted_df(
+          df,
+          dims=['Country', 'Type'],
+          sort_by=[{'column': 'Country', 'order': ['US', 'GB']}],
+          ctrl_id='expr_foo',
+          aggregate_dimensions=False,
+      )
+    testing.assert_frame_equal(df, snapshot)
+    self.assertEqual(
+        list(out['Country'])[:2], ['<div>US</div>', '<div>US</div>']
+    )
+
+  def test_groupby_preserves_na_slices(self):
+    df = pd.DataFrame({
+        'Dim_1': ['US', None],
+        'Experiment_Id': ['e1', 'e1'],
+        'Is_Control': [False, False],
+        'Metric': ['M1', 'M1'],
+        'Value': [10.0, 20.0],
+        'Ratio': [0.1, 0.2],
+        'CI_Lower': [0.0, 0.1],
+        'CI_Upper': [0.2, 0.3],
+    })
+    out = confidence_interval_display.get_formatted_df(
+        df,
+        dims=['Dim_1'],
+        aggregate_dimensions=False,
+        auto_add_description=False,
+    )
+    # NA Dim_1 slice is preserved instead of dropped by groupby.
+    self.assertLen(out, 2)
+
+  def test_duplicate_slice_metric_raises_value_error(self):
+    for slice_val in ('US', None):
+      df = pd.DataFrame({
+          'Dim_1': [slice_val, slice_val],
+          'Experiment_Id': ['e1', 'e1'],
+          'Is_Control': [False, False],
+          'Metric': ['M1', 'M1'],
+          'Value': [10.0, 30.0],
+          'Ratio': [0.1, 0.3],
+          'CI_Lower': [0.0, 0.2],
+          'CI_Upper': [0.2, 0.4],
+      })
+      with self.assertRaises(ValueError):
+        confidence_interval_display.get_formatted_df(
+            df,
+            dims=['Dim_1'],
+            aggregate_dimensions=False,
+            auto_add_description=False,
+        )
+
+  def test_add_control_rows_string_control_value_and_float_fallback(self):
+    df = pd.DataFrame({
+        'Experiment_Id': ['e1', 'e2'],
+        'Control_Id': ['c1', None],
+        'Control_Value': pd.Series(['10.5', '99.0'], dtype='string'),
+        'Is_Control': [False, False],
+        'Metric': ['M1', 'M1'],
+        'Value': pd.Series([12, 20], dtype='int64'),
+        'Ratio': [0.1, 0.2],
+        'CI_Lower': [0.0, 0.1],
+        'CI_Upper': [0.2, 0.3],
+    })
+    snapshot = df.copy(deep=True)
+    res = confidence_interval_display.add_control_rows(df, dims=[])
+    testing.assert_frame_equal(df, snapshot)
+    ctrl_rows = res[res['Is_Control']]
+    self.assertLen(ctrl_rows, 1)
+    self.assertEqual(ctrl_rows['Experiment_Id'].iloc[0], 'c1')
+    self.assertAlmostEqual(ctrl_rows['Value'].iloc[0], 10.5)
 
 
 class HtmlEscapingTest(absltest.TestCase):

@@ -104,6 +104,13 @@ CSS = '''
 LINE_BREAK = '<div class="ci-display-flex-line-break"></div>'
 
 
+def _to_ordered_categorical(series, order):
+  """Converts series to an ordered Categorical without Pandas 3/4 warnings."""
+  if isinstance(series.dtype, pd.CategoricalDtype):
+    return series.cat.set_categories(order, ordered=True)
+  return series.astype('category').cat.set_categories(order, ordered=True)
+
+
 def _natural_sort_key(series):
   """Sort key that performs natural sorting across mixed types and embedded numbers."""
   if not pd.api.types.is_object_dtype(series):
@@ -149,33 +156,39 @@ def _sorted_long_to_wide(df, dims, sort_by):
 
   Returns:
     A df containing enough information in wide format.
+
+  Raises:
+    ValueError: If duplicate rows exist for the same slice and metric.
   """
   default_dims = dims + [
-      'Control_Id', 'Is_Control', 'Experiment_Id', 'Description'
+      'Control_Id',
+      'Is_Control',
+      'Experiment_Id',
+      'Description',
   ]
   existing_index_cols = [x for x in default_dims if x in df]
   if 'Control_Id' in df and df['Control_Id'].isnull().all():
     # All None column makes pivot_table fail.
-    df.drop(columns=['Control_Id'], inplace=True)
     existing_index_cols = [c for c in existing_index_cols if c != 'Control_Id']
-  if not existing_index_cols:
+  has_placeholder = not existing_index_cols
+  val_cols = ['Value', 'Ratio', 'CI_Lower', 'CI_Upper']
+  df = df[existing_index_cols + val_cols + ['Metric']].copy()
+  if has_placeholder:
     df['_placeholder'] = 42
     existing_index_cols = ['_placeholder']
-  val_cols = ['Value', 'Ratio', 'CI_Lower', 'CI_Upper']
-  df = df[existing_index_cols + val_cols + ['Metric']]
   # Object columns will get dropped during the unstack().
   df = df.astype({c: 'float64' for c in val_cols})
   for col in existing_index_cols:
     # Missing category will still appear after groupby(). We need to drop them.
-    if isinstance(df[col].dtypes, pd.CategoricalDtype):
-      df[col] = pd.Categorical(
-          df[col], [c for c in df[col].cat.categories if c in df[col].unique()],
-          ordered=df[col].cat.ordered)
+    if isinstance(df[col].dtype, pd.CategoricalDtype):
+      df[col] = df[col].cat.remove_unused_categories()
+  if df.duplicated(subset=existing_index_cols + ['Metric']).any():
+    raise ValueError('Duplicate rows found for the same slice and metric.')
   # Spread metrics in Metric column to individual columns, i.e., long to wide.
   # pivot_table() doesn't work if there's NA.
   # https://github.com/pandas-dev/pandas/issues/18030#issuecomment-340442023
   df = (
-      df.groupby(existing_index_cols + ['Metric'], observed=True)
+      df.groupby(existing_index_cols + ['Metric'], observed=True, dropna=False)
       .agg('mean')
       .unstack(-1)
   )
@@ -191,11 +204,15 @@ def _sorted_long_to_wide(df, dims, sort_by):
       ascending.append(s.get('ascending', True))
       if 'order' in s:
         if col in df:
-          df[col] = pd.Categorical(df[col], s['order'], ordered=True)
+          df[col] = _to_ordered_categorical(df[col], s['order'])
         else:
-          df.reset_index(col, inplace=True)
-          df[col] = pd.Categorical(df[col], s['order'], ordered=True)
-          df.set_index(col, append=True, inplace=True)
+          was_multi_index = isinstance(df.index, pd.MultiIndex)
+          orig_level_names = list(df.index.names) if was_multi_index else None
+          df = df.reset_index(col)
+          df[col] = _to_ordered_categorical(df[col], s['order'])
+          df = df.set_index(col, append=was_multi_index)
+          if orig_level_names is not None:
+            df = df.reorder_levels(orig_level_names)
   if sorting_cols:
     df = df.sort_values(
         sorting_cols,
@@ -204,11 +221,16 @@ def _sorted_long_to_wide(df, dims, sort_by):
     )
   # Collects [Value, Ratio, CI_Lower, CI_Upper] for each Metric * slice. val_col
   # might be dropped during pivot b/c of na, so we make a dict first.
-  df = df.T.groupby(level=1, observed=True).apply(
-      lambda x: x.T.droplevel(1, 1).apply(lambda row: row.to_dict(), 1).T).T
+  df = (
+      df.T.groupby(level=1, observed=True, dropna=False)
+      .apply(
+          lambda x: x.T.droplevel(1, 1).apply(lambda row: row.to_dict(), 1).T
+      )
+      .T
+  )
   df = df.map(lambda x: [x.get(k) for k in val_cols]).reset_index()
-  if '_placeholder' == existing_index_cols[0]:
-    df.drop(columns='_placeholder', inplace=True)
+  if has_placeholder:
+    df = df.drop(columns='_placeholder')
 
   return df
 
@@ -219,7 +241,7 @@ def _merge_dimensions(df, dims):
   agg_cols = [c for c in agg_cols if c in df]
   if agg_cols:
     df['Dimensions'] = df[agg_cols].apply(lambda row: row.to_dict(), axis=1)
-    df.drop(columns=agg_cols + ['Control_Id'], inplace=True, errors='ignore')
+    df = df.drop(columns=agg_cols + ['Control_Id'], errors='ignore')
     # Make 'Dimensions' the first column.
     # df[['Dimensions'] + df.columns[:-1].tolist()] will fail when metric aren't
     # in the same type.
@@ -279,6 +301,7 @@ def _pre_aggregate_df(
     ValueError: If metrics is not an instance of MetricsTablesByExperiments,
       MetricsTable, or MetricsPerSlice.
   """
+  df = df.copy()
   if 'CI_Upper' not in df or 'CI_Lower' not in df:
     df['CI_Upper'] = df['Ratio'] + (df['CI_Range'] / 2)
     df['CI_Lower'] = df['Ratio'] - (df['CI_Range'] / 2)
@@ -606,14 +629,22 @@ def add_control_rows(df, dims):
   if 'Is_Control' not in df:
     return df
 
-  curr_ctrl_rows = df[df.Is_Control]
-  expr_rows = df[~df.Is_Control]
-  control_vals = expr_rows.loc[:, [
-      'Experiment_Id', 'Control_Id', 'Control_Value', 'Metric'
-  ] + dims]
-  grp = control_vals.groupby(['Metric', 'Control_Id'] + dims, observed=True)[
-      'Control_Value'
-  ]
+  df = df.copy()
+  curr_ctrl_rows = df[df.Is_Control].copy()
+  expr_rows = df[~df.Is_Control].copy()
+  control_vals = expr_rows[
+      ['Experiment_Id', 'Control_Id', 'Control_Value', 'Metric'] + dims
+  ].copy()
+  control_vals = control_vals[control_vals['Control_Id'].notna()].copy()
+  if pd.api.types.is_object_dtype(
+      control_vals['Control_Value']
+  ) or pd.api.types.is_string_dtype(control_vals['Control_Value']):
+    control_vals['Control_Value'] = pd.to_numeric(
+        control_vals['Control_Value'], errors='raise'
+    )
+  grp = control_vals.groupby(
+      ['Metric', 'Control_Id'] + dims, observed=True, dropna=False
+  )['Control_Value']
   control_vals = grp.agg(['max', 'min'])
   thresh = 1e-5
   diff = control_vals['max'] - control_vals['min']
@@ -622,19 +653,32 @@ def add_control_rows(df, dims):
          'control values. Skip.')
   for k in ambiguous_vals.iterrows():
     print(msg % (k[0][0], k[0][1], k[0][2:]))
-  valid_ctrl = control_vals[diff <= thresh][['min']]
-  valid_ctrl.reset_index(inplace=True)
+  valid_ctrl = control_vals[diff <= thresh][['min']].reset_index()
   valid_ctrl['Experiment_Id'] = valid_ctrl['Control_Id']
   if valid_ctrl.shape[0]:
     new_ctrl_rows = curr_ctrl_rows.merge(
         valid_ctrl, 'outer', ['Experiment_Id', 'Control_Id', 'Metric'] + dims)
-    new_ctrl_rows['Value'] = new_ctrl_rows['Value'].fillna(new_ctrl_rows['min'])
-    new_ctrl_rows.drop(columns='min', inplace=True)
+    val_notna = new_ctrl_rows['Value'].notna()
+    try:
+      new_ctrl_rows['Value'] = new_ctrl_rows['Value'].where(
+          val_notna, new_ctrl_rows['min']
+      )
+    except (TypeError, ValueError):
+      new_ctrl_rows['Value'] = (
+          new_ctrl_rows['Value']
+          .astype('float64')
+          .where(val_notna, new_ctrl_rows['min'])
+      )
+    new_ctrl_rows = new_ctrl_rows.drop(columns='min')
   else:
     new_ctrl_rows = curr_ctrl_rows.copy()
   new_ctrl_rows['Is_Control'] = True
   if 'Description' in df:
     new_ctrl_rows['Description'] = 'Control'
+  if new_ctrl_rows.empty:
+    return expr_rows
+  if expr_rows.empty:
+    return new_ctrl_rows
   return pd.concat([expr_rows, new_ctrl_rows], sort=False)
 
 
@@ -850,10 +894,11 @@ def get_formatted_df(
     formatted_df = formatted_df[column_order]
 
   if not aggregate_dimensions and not display_expr_info:
-    formatted_df.drop(['Control_Id', 'Is_Control', 'Description'],
-                      axis=1,
-                      inplace=True,
-                      errors='ignore')
+    formatted_df = formatted_df.drop(
+        ['Control_Id', 'Is_Control', 'Description'],
+        axis=1,
+        errors='ignore',
+    )
 
   flip_color = flip_color or []
   if_flip_colors = [c in flip_color for c in formatted_df.columns]
