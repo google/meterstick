@@ -609,7 +609,12 @@ def _get_formatter(df,
   """
   custom_formatter = {}
   for i, col in enumerate(df.columns):
-    if col in dims + ['Experiment_Id', 'Is_Control', 'Description']:
+    if col in dims + [
+        'Experiment_Id',
+        'Is_Control',
+        'Description',
+        'Control_Id',
+    ]:
       custom_formatter[i] = lambda v: (
           f'<div>{html.escape(str(v), quote=True)}</div>'
       )

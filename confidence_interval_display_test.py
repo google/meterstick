@@ -1372,6 +1372,17 @@ class HtmlEscapingTest(absltest.TestCase):
     self.assertIn('&lt;a&gt;', rendered)
     self.assertIn('&lt;b&gt;', rendered)
 
+  def test_get_formatter_formats_control_id_as_metadata(self):
+    df = pd.DataFrame({
+        'Control_Id': ['ctrl_1'],
+        'MetricA': [(10.0, 0.1, -0.5, 0.7)],
+    })
+    fmts = confidence_interval_display._get_formatter(
+        df, dims=[], if_flip_colors=[False, False]
+    )
+    self.assertEqual(fmts[0]('ctrl_1'), '<div>ctrl_1</div>')
+    self.assertEqual(fmts[0]('<b>x</b>'), '<div>&lt;b&gt;x&lt;/b&gt;</div>')
+
 
 if __name__ == '__main__':
   absltest.main()
