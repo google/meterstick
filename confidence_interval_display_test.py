@@ -25,6 +25,7 @@ import types
 from unittest import mock
 
 from absl.testing import absltest
+from absl.testing import parameterized
 from meterstick import confidence_interval_display
 import numpy as np
 import pandas as pd
@@ -41,7 +42,7 @@ DF_WITH_DIMENSIONS = pd.DataFrame({
     'Is_Control': [True, True, False, False],
     'Metric': ['PLA_CONV_CVR', 'PLA_CONV_CVR', 'PLA_CONV_CVR', 'PLA_CONV_CVR'],
     'Ratio': [None, None, -1.4, 2.79],
-    'Value': [0.787, 0.216, 0.77, 0.222026]
+    'Value': [0.787, 0.216, 0.77, 0.222026],
 })
 DF_NO_DIMENSION = pd.DataFrame({
     'CI_Lower': [None, 5],
@@ -124,7 +125,7 @@ def _patch_ipython_display():
     yield mock_display
 
 
-class DisplayMetricsTest(absltest.TestCase):
+class DisplayMetricsTest(parameterized.TestCase):
 
   def test_normal(self):
     expected = pd.DataFrame(
@@ -1297,6 +1298,79 @@ class DisplayMetricsTest(absltest.TestCase):
     self.assertLen(ctrl_rows, 1)
     self.assertEqual(ctrl_rows['Experiment_Id'].iloc[0], 'c1')
     self.assertAlmostEqual(ctrl_rows['Value'].iloc[0], 10.5)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='ordered_categorical',
+          make_values=lambda: pd.Series(
+              pd.Categorical(
+                  ['Exp 10', 'Exp 2'],
+                  categories=['Exp 10', 'Exp 2'],
+                  ordered=True,
+              )
+          ),
+          expected=['Exp 10', 'Exp 2'],
+          expect_identity_key=True,
+          expected_index_name=None,
+      ),
+      dict(
+          testcase_name='string_series_with_empty',
+          make_values=lambda: pd.Series(
+              ['Exp 10', 'Exp 2', ''], dtype='string'
+          ),
+          expected=['', 'Exp 2', 'Exp 10'],
+          expect_identity_key=False,
+          expected_index_name=None,
+      ),
+      dict(
+          testcase_name='index_preserves_name',
+          make_values=lambda: pd.Index(['Exp 10', 'Exp 2'], name='arm'),
+          expected=['Exp 2', 'Exp 10'],
+          expect_identity_key=False,
+          expected_index_name='arm',
+      ),
+  )
+  def test_natural_sort_key_categorical_string_index_and_empty(
+      self, make_values, expected, expect_identity_key, expected_index_name
+  ):
+    values = make_values()
+    keys = confidence_interval_display._natural_sort_key(values)
+    if expect_identity_key:
+      pd.testing.assert_series_equal(keys, values)
+    if expected_index_name is not None:
+      self.assertNotIsInstance(keys, pd.MultiIndex)
+      self.assertEqual(keys.name, expected_index_name)
+    self.assertEqual(
+        list(
+            values.sort_values(
+                key=confidence_interval_display._natural_sort_key
+            )
+        ),
+        expected,
+    )
+
+  def test_dim_sort_key_orders_dim_10_after_dim_2(self):
+    cols = ['Dim_10', 'Dim_2', 'Dim_1', 'Dim_foo']
+    self.assertEqual(
+        sorted(cols, key=confidence_interval_display._dim_sort_key),
+        ['Dim_1', 'Dim_2', 'Dim_10', 'Dim_foo'],
+    )
+    rendered = confidence_interval_display.dimension_formatter(
+        {'Dim_10': 'ten', 'Dim_2': 'two', 'Dim_1': 'one'}
+    )
+    self.assertIn('one * two * ten', rendered)
+
+  def test_get_formatted_df_does_not_mutate_sort_by_or_dims(self):
+    sort_by = [{'column': 'Country', 'ascending': True}]
+    dims = ['Country', 'Type']
+    confidence_interval_display.get_formatted_df(
+        DF_WITH_DIMENSIONS.copy(),
+        dims=dims,
+        sort_by=sort_by,
+        ctrl_id='expr_foo',
+    )
+    self.assertEqual(sort_by, [{'column': 'Country', 'ascending': True}])
+    self.assertEqual(dims, ['Country', 'Type'])
 
 
 class HtmlEscapingTest(absltest.TestCase):

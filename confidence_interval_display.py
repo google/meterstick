@@ -111,15 +111,27 @@ def _to_ordered_categorical(series, order):
   return series.astype('category').cat.set_categories(order, ordered=True)
 
 
+def _dim_sort_key(col):
+  """Sorts Dim_<N> columns numerically with deterministic fallback."""
+  if col.startswith('Dim_'):
+    suffix = col[4:]
+    if suffix.isdecimal():
+      return (0, int(suffix), col)
+  return (1, 0, col)
+
+
 def _natural_sort_key(series):
   """Sort key that performs natural sorting across mixed types and embedded numbers."""
-  if not pd.api.types.is_object_dtype(series):
+  if isinstance(series.dtype, pd.CategoricalDtype) or not (
+      pd.api.types.is_object_dtype(series)
+      or pd.api.types.is_string_dtype(series)
+  ):
     return series
 
   def _item_key(x):
     if pd.isna(x):
       return ((2, 0, ''),)
-    if isinstance(x, bool):
+    if isinstance(x, (bool, np.bool_)):
       return ((0, int(x), ''),)
     if isinstance(x, (int, float, np.number)):
       return ((0, float(x), ''),)
@@ -129,9 +141,12 @@ def _natural_sort_key(series):
         parts.append((0, int(chunk), ''))
       elif chunk:
         parts.append((1, 0, chunk))
-    return tuple(parts)
+    return tuple(parts) if parts else ((1, 0, ''),)
 
-  return series.map(_item_key)
+  keys = [_item_key(x) for x in series]
+  if isinstance(series, pd.Index):
+    return pd.Index(keys, dtype=object, name=series.name, tupleize_cols=False)
+  return pd.Series(keys, index=series.index, name=series.name, dtype=object)
 
 
 def _sorted_long_to_wide(df, dims, sort_by):
@@ -497,7 +512,7 @@ def dimension_formatter(x,
     has html class 'ci-display-dimension' for styling with CSS.
   """
   slice_cols = [s for s in x if s.startswith('Dim_')]  # Could be empty.
-  slice_cols.sort(key=lambda x: int(x.replace('Dim_', '')))
+  slice_cols.sort(key=_dim_sort_key)
   slice_info = ' * '.join(
       [html.escape(str(x[s]), quote=True) for s in slice_cols]
   )
@@ -854,8 +869,8 @@ def get_formatted_df(
   """
   if not dims:
     dims = df.columns[df.columns.str.startswith('Dim_')].tolist()
-    dims.sort()
-  dims = [dims] if isinstance(dims, str) else dims
+    dims.sort(key=_dim_sort_key)
+  dims = [dims] if isinstance(dims, str) else list(dims)
   # Use fixed column names to make data manipulation easier.
   col_rename = {
       metric: 'Metric',
@@ -872,9 +887,10 @@ def get_formatted_df(
     for i, d in enumerate(dims):
       col_rename[d] = 'Dim_%s' % (i + 1)
     dims = ['Dim_%s' % i for i in range(1, len(dims) + 1)]
-  sort_by = sort_by or []
-  for s in sort_by:
-    s['column'] = col_rename.get(s['column'], s['column'])
+  sort_by = [
+      {**s, 'column': col_rename.get(s['column'], s['column'])}
+      for s in sort_by or []
+  ]
   df_renamed = df.rename(columns=col_rename)
   formatted_df = _pre_aggregate_df(
       df_renamed,
