@@ -450,6 +450,29 @@ class MiscellaneousTests(parameterized.TestCase):
     actual = lm(metrics.Sum('y'), metrics.Sum('x')).additional_fingerprint_attrs
     self.assertEqual(actual, attrs)
 
+  @parameterized.named_parameters(
+      ('ols', models.LinearRegression),
+      ('ridge', models.Ridge),
+      ('lasso', models.Lasso),
+      ('logistic', models.LogisticRegression),
+  )
+  def test_complete_case_dropna_and_all_null_raises(self, model_cls):
+    df = pd.DataFrame({
+        'grp': ['a', 'b', 'c', 'd', 'e', 'f'],
+        'y': [0.0, 1.0, 0.0, 1.0, np.nan, 1.0],
+        'x': [1.0, 2.0, 3.0, 4.0, 5.0, np.nan],
+    })
+    m = model_cls(metrics.Mean('y'), metrics.Mean('x'), group_by='grp')
+    actual = m.compute_on(df)
+    expected = m.compute_on(df.dropna())
+    pd.testing.assert_frame_equal(actual, expected)
+
+    all_null = pd.DataFrame(
+        {'grp': ['a', 'b'], 'y': [np.nan, np.nan], 'x': [1.0, 2.0]}
+    )
+    with self.assertRaisesRegex(ValueError, 'no valid'):
+      m.compute_on(all_null)
+
 
 if __name__ == '__main__':
   absltest.main()

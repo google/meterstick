@@ -30,6 +30,15 @@ import pandas as pd
 from sklearn import linear_model
 
 
+def _dropna_complete_cases(df):
+  df = df.dropna()
+  if df.empty:
+    raise ValueError(
+        'Input data has no valid (non-null) observations to fit the model.'
+    )
+  return df
+
+
 class Model(operations.Operation):
   """Base class for model fitting."""
 
@@ -110,6 +119,7 @@ class Model(operations.Operation):
     self.normalize = normalize
 
   def compute(self, df):
+    df = _dropna_complete_cases(df)
     x, y = df.iloc[:, 1:], df.iloc[:, 0]
     norms = None
     if self.normalize and self.fit_intercept:
@@ -1042,6 +1052,7 @@ class LogisticRegression(Model):
     self.random_state = random_state
 
   def compute(self, df):
+    df = _dropna_complete_cases(df)
     self.model.fit(df.iloc[:, 1:], df.iloc[:, 0])
     coef = self.model.coef_
     names = list(df.columns[1:])
