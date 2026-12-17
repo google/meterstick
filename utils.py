@@ -21,8 +21,10 @@ import copy
 import datetime
 import glob
 import os
+import tempfile
 import types
 from typing import Any, Iterable, List, Optional, Text, Union
+import uuid
 import warnings
 
 from meterstick import sql
@@ -799,8 +801,7 @@ def pcollection_to_df_via_file_io(
   # pylint: enable=g-import-not-at-top
 
   now = datetime.datetime.now()
-  filename = f'Meterstick pcollection_to_df_via_file_io at {now}'
-  output_path = os.path.join(output_dir, filename)
+  run_tag = f"{now.strftime('%Y%m%d_%H%M%S_%f')}_{uuid.uuid4().hex[:8]}"
   # SqlTransform may infer non-nullable types (e.g., int -> np.int64) in
   # pcol.element_type even when SQL aggregations (such as filtered SUM) return
   # NULL. Wrap fields in Optional so convert.to_dataframe maps integer columns
@@ -809,8 +810,13 @@ def pcollection_to_df_via_file_io(
     pcol.element_type = row_type.RowTypeConstraint.from_fields(
         [(name, Optional[t]) for name, t in pcol.element_type._fields]
     )
-  pcol = convert.to_dataframe(pcol, label=f'to df at {now}')
-  pcol = io.to_csv(pcol, output_path, f'to csv at {now}', index=False)
+  os.makedirs(output_dir, exist_ok=True)
+  run_dir = tempfile.mkdtemp(
+      prefix=f'meterstick_pcol_{run_tag}_', dir=output_dir
+  )
+  output_path = os.path.join(run_dir, 'output')
+  deferred_df = convert.to_dataframe(pcol, label=f'to df {run_tag}')
+  io.to_csv(deferred_df, output_path, f'to csv {run_tag}', index=False)
   pipeline.run()
 
   res = []

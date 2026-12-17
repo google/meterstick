@@ -16,6 +16,10 @@ from __future__ import absolute_import
 from __future__ import division
 from __future__ import print_function
 
+import os
+import unittest
+from unittest import mock
+
 from absl.testing import absltest
 from absl.testing import parameterized
 from meterstick import metrics
@@ -24,6 +28,17 @@ from meterstick import utils
 import numpy as np
 import pandas as pd
 from pandas import testing
+
+try:
+  # pylint: disable=g-import-not-at-top
+  import apache_beam as beam
+  from apache_beam.dataframe import convert as beam_convert
+  from apache_beam.dataframe import io as beam_io
+  # pylint: enable=g-import-not-at-top
+except ImportError:
+  beam = None
+  beam_convert = None
+  beam_io = None
 
 
 class UtilsTest(absltest.TestCase):
@@ -1007,6 +1022,65 @@ class CacheKeyTest(parameterized.TestCase):
       self.assertEqual(utils.clone_with_metadata(42), 42)
       self.assertIsNone(utils.clone_with_metadata(None))
       self.assertEqual(utils.copy_meterstick_metadata(df, 42), 42)
+
+
+class _FakePipelineResult:
+
+  def __init__(self):
+    self.wait_called = 0
+
+  def wait_until_finish(self):
+    self.wait_called += 1
+
+
+class _FakePipeline:
+
+  def __init__(self, result=None):
+    self._result = result or _FakePipelineResult()
+
+  def run(self):
+    return self._result
+
+
+class _FakePCollection:
+
+  def __init__(self, element_type=object):
+    self.element_type = element_type
+
+
+@unittest.skipIf(beam is None, 'apache_beam is not installed')
+class PcollectionToDfViaFileIoTest(parameterized.TestCase):
+
+  def test_uses_unique_run_dir_and_run_tag_labels(self):
+    out_dir = self.create_tempdir().full_path
+    fake_pcol = _FakePCollection()
+    with (
+        mock.patch.object(
+            beam_convert, 'to_dataframe', return_value=fake_pcol
+        ) as mock_to_df,
+        mock.patch.object(beam_io, 'to_csv') as mock_to_csv,
+    ):
+      utils.pcollection_to_df_via_file_io(
+          fake_pcol, _FakePipeline(), out_dir, cleanup=False
+      )
+      utils.pcollection_to_df_via_file_io(
+          fake_pcol, _FakePipeline(), out_dir, cleanup=False
+      )
+    self.assertEqual(mock_to_df.call_count, 2)
+    self.assertEqual(mock_to_csv.call_count, 2)
+    df_label_1 = mock_to_df.call_args_list[0][1]['label']
+    df_label_2 = mock_to_df.call_args_list[1][1]['label']
+    csv_path_1 = mock_to_csv.call_args_list[0][0][1]
+    csv_path_2 = mock_to_csv.call_args_list[1][0][1]
+    csv_label_1 = mock_to_csv.call_args_list[0][0][2]
+    self.assertNotEqual(df_label_1, df_label_2)
+    self.assertNotEqual(csv_path_1, csv_path_2)
+    self.assertTrue(df_label_1.startswith('to df '))
+    self.assertTrue(csv_label_1.startswith('to csv '))
+    self.assertIn(
+        'meterstick_pcol_', os.path.basename(os.path.dirname(csv_path_1))
+    )
+    self.assertEqual(os.path.basename(csv_path_1), 'output')
 
 
 if __name__ == '__main__':
