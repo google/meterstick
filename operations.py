@@ -21,7 +21,6 @@ import copy
 import inspect
 import types
 from typing import Any, Iterable, List, Literal, Optional, Sequence, Text, Tuple, Type, Union
-import warnings
 
 from meterstick import confidence_interval_display
 from meterstick import metrics
@@ -1929,7 +1928,7 @@ def get_display_fn(name,
       Displays confidence interval nicely for df, or aggregated/formatted if
       return_pre_agg_df/return_formatted_df is True.
     """
-    base = res.meterstick_change_base
+    base = getattr(res, utils.CHANGE_BASE_ATTR, None)
     if res.index.names[0] != 'Metric':
       res = utils.melt(res)
     if base is not None:
@@ -1961,6 +1960,7 @@ def get_display_fn(name,
 
     metric_formats = (
         default_metric_formats if metric_formats is None else metric_formats)
+
     formatted_df = confidence_interval_display.get_formatted_df(
         res,
         split_by,
@@ -2165,9 +2165,7 @@ class MetricWithCI(Operation):
 
   @staticmethod
   def add_base_to_res(res, base):
-    with warnings.catch_warnings():
-      warnings.simplefilter(action='ignore', category=UserWarning)
-      res.meterstick_change_base = base
+    utils.set_df_attr(res, utils.CHANGE_BASE_ATTR, base)
     return res
 
   def compute_children(
@@ -2249,24 +2247,10 @@ class MetricWithCI(Operation):
   def manipulate(
       self, res, melted=False, return_dataframe=True, apply_name_tmpl=None
   ):
-    """Saves and restores the base in addition when has confidence."""
-    base = None
-    if self.confidence:
-      key = self.wrap_cache_key(self.cache_key)
-      key.add_extra_info('base')
-      if hasattr(res, 'meterstick_change_base'):
-        # If res is computed from input data, it will have the attribute.
-        base = res.meterstick_change_base
-        self.save_to_cache(key, base)
-      else:
-        # If res is read from cache, it won't have the attribute, but it must
-        # have been computed already so base has been saved in cache.
-        base = self.get_cached(key)
-    # Don't add suffix like "Jackknife" because point_est won't have it.
-    res = super(MetricWithCI, self).manipulate(
+    """Preserves metadata without adding the estimator suffix."""
+    return super().manipulate(
         res, melted, return_dataframe, apply_name_tmpl or False
     )
-    return self.add_base_to_res(res, base) if self.confidence else res
 
   def final_compute(self,
                     res,
@@ -4535,28 +4519,6 @@ def bootstrap_by_unit(metric, table, split_by, global_filter, with_data):
   return table, with_data
 
 
-def copy_meterstick_metadata(original_df, new_df):
-  """Copies meterstick metadata attributes from original_df to new_df.
-
-  The metadata attributes include `display` and `meterstick_change_base`,
-  which are used for confidence interval visualization.
-
-  Args:
-    original_df: The DataFrame to copy metadata from.
-    new_df: The DataFrame to copy metadata to.
-
-  Returns:
-    The DataFrame new_df with metadata attributes copied over.
-  """
-  if hasattr(original_df, 'display'):
-    new_df.display = types.MethodType(original_df.display.__func__, new_df)
-  if hasattr(original_df, 'meterstick_change_base'):
-    with warnings.catch_warnings():
-      warnings.simplefilter(action='ignore', category=UserWarning)
-      new_df.meterstick_change_base = original_df.meterstick_change_base
-  return new_df
-
-
 class MetricFunction(Operation):
   """Base class for applying element-wise functions to Metric results.
 
@@ -4568,13 +4530,18 @@ class MetricFunction(Operation):
   """
 
   def __init__(self, child, func, sql_func, name_tmpl, **kwargs):
-    super().__init__(child, name_tmpl, **kwargs)
+    extra_fp = list(kwargs.pop('additional_fingerprint_attrs', None) or []) + [
+        'name_tmpl'
+    ]
+    super().__init__(
+        child, name_tmpl, additional_fingerprint_attrs=extra_fp, **kwargs
+    )
     self.func = func
     self.sql_func = sql_func
 
   def compute_on_children(self, children, split_by):
     new_df = self.func(children)
-    new_df = copy_meterstick_metadata(children, new_df)
+    new_df = utils.copy_meterstick_metadata(children, new_df)
     return new_df
 
   def get_sql_and_with_clause(
@@ -4604,18 +4571,6 @@ class MetricFunction(Operation):
     child_sql = copy.deepcopy(child_sql)
     child_sql.columns = columns
     return child_sql, with_data
-
-  def manipulate(
-      self, res, melted=False, return_dataframe=True, apply_name_tmpl=None
-  ):
-    new_res = super().manipulate(res, melted, return_dataframe, apply_name_tmpl)
-    new_res = copy_meterstick_metadata(res, new_res)
-    return new_res
-
-  def final_compute(self, res, melted, return_dataframe, split_by, df):
-    new_res = super().final_compute(res, melted, return_dataframe, split_by, df)
-    new_res = copy_meterstick_metadata(res, new_res)
-    return new_res
 
 
 class LogTransform(MetricFunction):
@@ -4814,26 +4769,21 @@ class ExponentialPercentTransform(MetricFunction):
   ):
     """Transforms base value back to original scale if needed."""
     new_res = super().manipulate(res, melted, return_dataframe, apply_name_tmpl)
-    if self._has_log_transformed_abs_change and hasattr(
-        res, 'meterstick_change_base'
-    ):
-      with warnings.catch_warnings():
-        warnings.simplefilter(action='ignore', category=UserWarning)
-        if self.base == 'ln':
-          new_res.meterstick_change_base = np.exp(res.meterstick_change_base)
-        else:  # self.base == 'log10'
-          new_res.meterstick_change_base = 10**res.meterstick_change_base
-        # Copy the display function from the original result but update the
-        # default metric_formats for the CI display.
-        orig_display = new_res.display
-        def wrapped_display(*args, **kwargs):
-          sig = inspect.signature(orig_display)
-          bound_args = sig.bind(*args[1:], **kwargs)
-          bound_args.apply_defaults()
-          if bound_args.arguments.get('metric_formats') is None:
-            bound_args.arguments['metric_formats'] = {'Ratio': 'percent'}
-          return orig_display(*bound_args.args, **bound_args.kwargs)
-        new_res.display = types.MethodType(wrapped_display, new_res)
+    base = getattr(res, utils.CHANGE_BASE_ATTR, None)
+    if self._has_log_transformed_abs_change and base is not None:
+      scaled_base = np.exp(base) if self.base == 'ln' else 10**base
+      utils.set_df_attr(new_res, utils.CHANGE_BASE_ATTR, scaled_base)
+      # Copy the display function from the original result but update the
+      # default metric_formats for the CI display.
+      orig_display = new_res.display
+      def wrapped_display(*args, **kwargs):
+        sig = inspect.signature(orig_display)
+        bound_args = sig.bind(*args[1:], **kwargs)
+        bound_args.apply_defaults()
+        if bound_args.arguments.get('metric_formats') is None:
+          bound_args.arguments['metric_formats'] = {'Ratio': 'percent'}
+        return orig_display(*bound_args.args, **bound_args.kwargs)
+      new_res.display = types.MethodType(wrapped_display, new_res)
     return new_res
 
 
@@ -4907,10 +4857,10 @@ class LogTransformedPercentChangeWithCI(Operation):
       self, res, melted=False, return_dataframe=True, apply_name_tmpl=None
   ):
     new_res = super().manipulate(res, melted, return_dataframe, apply_name_tmpl)
-    new_res = copy_meterstick_metadata(res, new_res)
+    new_res = utils.copy_meterstick_metadata(res, new_res)
     return new_res
 
   def final_compute(self, res, melted, return_dataframe, split_by, df):
     new_res = super().final_compute(res, melted, return_dataframe, split_by, df)
-    new_res = copy_meterstick_metadata(res, new_res)
+    new_res = utils.copy_meterstick_metadata(res, new_res)
     return new_res

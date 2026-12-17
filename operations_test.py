@@ -47,6 +47,29 @@ def spy_decorator(method_to_decorate):
   return wrapper
 
 
+def _make_panel_df(
+    seed: int = 123,
+    slices: tuple[str, ...] = ('S1', 'S2'),
+    arms: tuple[tuple[str, float], ...] = (('A', 0.0), ('B', 3.0), ('C', 0.05)),
+    n_units: int = 6,
+) -> pd.DataFrame:
+  rng = np.random.RandomState(seed)
+  rows = []
+  for s in slices:
+    for grp, shift in arms:
+      for unit in range(n_units):
+        rows.append({
+            'slice': s,
+            'grp': grp,
+            'unit': unit,
+            'x': 10.0 + shift + 0.4 * rng.randn(),
+            'y': 20.0 + 2.0 * shift + 0.6 * rng.randn(),
+            'pre': 9.5 + 0.3 * rng.randn(),
+            'pre2': 4.0 + 0.2 * rng.randn(),
+        })
+  return pd.DataFrame(rows)
+
+
 class SimpleOperationTests(absltest.TestCase):
   df = pd.DataFrame({
       'x': [1, 1, 1, 5],
@@ -2969,6 +2992,108 @@ class CommonTest(parameterized.TestCase):
     output = jk(op_dup).compute_on(self.df).display(return_formatted_df=True)
     expected = jk(op).compute_on(self.df).display(return_formatted_df=True)
     testing.assert_frame_equal(output, expected)
+
+  def test_metadata_preservation_across_cache_and_name_tmpl(self):
+    df = _make_panel_df(arms=(('A', 0.0), ('B', 2.0)), n_units=5)
+    cache = {}
+    with self.subTest('melted_name_tmpl_cache_change_base_and_display'):
+      ren_pipe = (
+          metrics.Mean('x')
+          | operations.AbsoluteChange('grp', 'A', include_base=True)
+          | operations.Jackknife('unit', confidence=0.95)
+          | operations.ExponentialTransform(name_tmpl='Exp {}')
+      )
+      ren = ren_pipe.compute_on(
+          df, 'slice', melted=True, cache_key='rk', cache=cache
+      )
+      ren_cached = ren_pipe.compute_on(
+          df, 'slice', melted=True, cache_key='rk', cache=cache
+      )
+      testing.assert_frame_equal(ren, ren_cached)
+      expected_name = 'Exp mean(x) Absolute Change'
+      self.assertIn(expected_name, ren.index.get_level_values('Metric'))
+      base_df = getattr(ren, utils.CHANGE_BASE_ATTR)
+      self.assertIn(expected_name, base_df.index.get_level_values(0))
+      disp = ren.display(return_formatted_df=True)
+      self.assertIn('Exp mean(x)', disp.columns)
+      testing.assert_frame_equal(
+          disp, ren_cached.display(return_formatted_df=True)
+      )
+
+    with self.subTest('cache_mutation_isolation'):
+      iso_pipe = (
+          metrics.Mean('x')
+          | operations.AbsoluteChange('grp', 'A', include_base=True)
+          | operations.Jackknife('unit', confidence=0.95)
+          | operations.ExponentialTransform(name_tmpl='Exp {}')
+      )
+      expected = iso_pipe.compute_on(df, 'slice', melted=True)
+      r1 = iso_pipe.compute_on(
+          df, 'slice', melted=True, cache_key='iso', cache=cache
+      )
+      r1.iloc[:, :] = 0.0
+      getattr(r1, utils.CHANGE_BASE_ATTR).iloc[:, :] = -999.0
+      r2 = iso_pipe.compute_on(
+          df, 'slice', melted=True, cache_key='iso', cache=cache
+      )
+      testing.assert_frame_equal(r2, expected)
+      testing.assert_frame_equal(
+          getattr(r2, utils.CHANGE_BASE_ATTR),
+          getattr(expected, utils.CHANGE_BASE_ATTR),
+      )
+      testing.assert_frame_equal(
+          r2.display(return_formatted_df=True),
+          expected.display(return_formatted_df=True),
+      )
+
+    with self.subTest('metric_function_additional_fingerprint_attrs_none'):
+      mf = operations.MetricFunction(
+          metrics.Mean('x'),
+          lambda x: x,
+          None,
+          'Wrap {}',
+          additional_fingerprint_attrs=None,
+      )
+      self.assertIn('name_tmpl', mf.additional_fingerprint_attrs)
+
+    with self.subTest('metric_function_name_tmpl_sql_cache_isolation'):
+      exp_a = metrics.Mean('x') | operations.ExponentialTransform(
+          name_tmpl='A {}'
+      )
+      exp_b = metrics.Mean('x') | operations.ExponentialTransform(
+          name_tmpl='B {}'
+      )
+      self.assertNotEqual(exp_a.get_fingerprint(), exp_b.get_fingerprint())
+      sql_cache = {}
+      queries = []
+
+      def fake_execute(query):
+        queries.append(query)
+        return pd.DataFrame({'val': [float(len(queries))]})
+
+      res_a = exp_a.compute_on_sql(
+          'tbl', execute=fake_execute, cache_key='sk', cache=sql_cache
+      )
+      res_b = exp_b.compute_on_sql(
+          'tbl', execute=fake_execute, cache_key='sk', cache=sql_cache
+      )
+      self.assertLen(queries, 2)
+      self.assertEqual(list(res_a.columns), ['A mean(x)'])
+      self.assertEqual(list(res_b.columns), ['B mean(x)'])
+      self.assertEqual(res_a.iloc[0, 0], 1.0)
+      self.assertEqual(res_b.iloc[0, 0], 2.0)
+
+    with self.subTest('metric_list_multiindex_name_tmpl'):
+      ml = metrics.MetricList(
+          [
+              metrics.Mean('x')
+              | operations.PercentChange('grp', 'A')
+              | operations.Jackknife('unit', confidence=0.95)
+          ],
+          name_tmpl='L {}',
+      )
+      res = ml.compute_on(df, 'slice')
+      self.assertIn(('L mean(x) Percent Change', 'Value'), res.columns)
 
 
 if __name__ == '__main__':

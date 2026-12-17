@@ -21,10 +21,50 @@ import copy
 import datetime
 import glob
 import os
-from typing import Iterable, List, Optional, Text, Union
+import types
+from typing import Any, Iterable, List, Optional, Text, Union
+import warnings
 
 from meterstick import sql
 import pandas as pd
+
+
+CHANGE_BASE_ATTR = 'meterstick_change_base'
+_METERSTICK_DF_ATTRS = (CHANGE_BASE_ATTR,)
+
+
+def set_df_attr(df: Any, attr_name: str, value: Any) -> None:
+  """Sets a custom metadata attribute without Pandas UserWarning."""
+  with warnings.catch_warnings():
+    warnings.simplefilter(action='ignore', category=UserWarning)
+    setattr(df, attr_name, value)
+
+
+def copy_meterstick_metadata(original_df: Any, new_df: Any) -> Any:
+  """Copies custom Meterstick attributes from `original_df` to `new_df`."""
+  if not isinstance(new_df, (pd.DataFrame, pd.Series)):
+    return new_df
+  display_fn = getattr(getattr(original_df, 'display', None), '__func__', None)
+  if display_fn is not None:
+    new_df.display = types.MethodType(display_fn, new_df)
+  for attr in _METERSTICK_DF_ATTRS:
+    if hasattr(original_df, attr):
+      val = getattr(original_df, attr)
+      if isinstance(val, (pd.DataFrame, pd.Series, dict)):
+        val = val.copy()
+      set_df_attr(new_df, attr, val)
+  return new_df
+
+
+def clone_with_metadata(val: Any) -> Any:
+  """Clones DataFrames, Series, sequences, or dicts with metadata."""
+  if isinstance(val, (list, tuple)):
+    return type(val)(clone_with_metadata(v) for v in val)
+  if isinstance(val, dict):
+    return {k: clone_with_metadata(v) for k, v in val.items()}
+  if isinstance(val, (pd.Series, pd.DataFrame)):
+    return copy_meterstick_metadata(val, val.copy())
+  return val
 
 
 def get_name(obj):
@@ -59,6 +99,7 @@ def melt(df):
   if not isinstance(df, pd.DataFrame):
     return df
 
+  orig_df = df
   if isinstance(df.columns, pd.MultiIndex):
     flat_idx = False
     names = df.columns.get_level_values(0).unique()
@@ -76,7 +117,7 @@ def melt(df):
           ' different names.'
       )
     df.columns = ['Value']
-  return remove_empty_level(df)
+  return copy_meterstick_metadata(orig_df, remove_empty_level(df))
 
 
 def unmelt(df):
@@ -131,12 +172,14 @@ def remove_empty_level(df):
   for i, level in enumerate(df.index.levels):
     if not level.name and len(level.values) == 1 and not level.values[0]:
       drop.append(i)
-  return df.droplevel(drop)
+  if not drop:
+    return df
+  return copy_meterstick_metadata(df, df.droplevel(drop))
 
 
 def apply_name_tmpl(name_tmpl, res, melted=False):
   """Applies name_tmpl to all columns or pd.Series.name."""
-  if not name_tmpl:
+  if not name_tmpl or name_tmpl == '{}':
     return res
   if isinstance(res, pd.Series):
     res.name = name_tmpl.format(res.name)
@@ -157,6 +200,13 @@ def apply_name_tmpl(name_tmpl, res, melted=False):
         )
       else:
         res.columns = map(name_tmpl.format, res.columns)
+    base = getattr(res, CHANGE_BASE_ATTR, None)
+    if isinstance(base, pd.DataFrame):
+      set_df_attr(
+          res,
+          CHANGE_BASE_ATTR,
+          apply_name_tmpl(name_tmpl, base.copy(), melted=True),
+      )
   return res
 
 

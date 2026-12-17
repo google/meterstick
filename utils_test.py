@@ -939,6 +939,75 @@ class CacheKeyTest(parameterized.TestCase):
     testing.assert_frame_equal(m.compute_on(df), pd.DataFrame({None: [2]}))
     testing.assert_frame_equal(m2.compute_on(df), pd.DataFrame({None: [1]}))
 
+  def test_clone_with_metadata_and_copy_metadata(self):
+    def make_df():
+      frame = pd.DataFrame({'val': [1.0, 2.0]})
+      utils.set_df_attr(
+          frame, utils.CHANGE_BASE_ATTR, pd.DataFrame({'b': [3.0]})
+      )
+      frame.display = (lambda self: f'df:{self.iloc[0, 0]}').__get__(frame)
+      return frame
+
+    def make_series():
+      ser = pd.Series([10.0, 20.0], name='s')
+      utils.set_df_attr(ser, utils.CHANGE_BASE_ATTR, pd.DataFrame({'b': [4.0]}))
+      ser.display = (lambda self: f'series:{self.iloc[0]}').__get__(ser)
+      return ser
+
+    with self.subTest('dataframe_and_series_metadata_isolated'):
+      df = make_df()
+      ser = make_series()
+      cloned_df = utils.clone_with_metadata(df)
+      cloned_ser = utils.clone_with_metadata(ser)
+      self.assertEqual(cloned_df.display(), 'df:1.0')
+      self.assertEqual(cloned_ser.display(), 'series:10.0')
+      cloned_df.iloc[0, 0] = 99.0
+      cloned_ser.iloc[0] = 88.0
+      getattr(cloned_df, utils.CHANGE_BASE_ATTR).iloc[0, 0] = -1.0
+      getattr(cloned_ser, utils.CHANGE_BASE_ATTR).iloc[0, 0] = -2.0
+      self.assertEqual(df.iloc[0, 0], 1.0)
+      self.assertEqual(ser.iloc[0], 10.0)
+      self.assertEqual(getattr(df, utils.CHANGE_BASE_ATTR).iloc[0, 0], 3.0)
+      self.assertEqual(getattr(ser, utils.CHANGE_BASE_ATTR).iloc[0, 0], 4.0)
+      self.assertEqual(cloned_df.display(), 'df:99.0')
+      self.assertEqual(cloned_ser.display(), 'series:88.0')
+
+    with self.subTest('list_and_tuple_cloning'):
+      df = make_df()
+      ser = make_series()
+      cloned_list = utils.clone_with_metadata([df, ser])
+      cloned_tuple = utils.clone_with_metadata((df, ser))
+      self.assertIsInstance(cloned_list, list)
+      self.assertIsInstance(cloned_tuple, tuple)
+      self.assertIsNot(cloned_list[0], df)
+      self.assertIsNot(cloned_tuple[1], ser)
+      cloned_list[0].iloc[0, 0] = 55.0
+      cloned_tuple[1].iloc[0] = 66.0
+      self.assertEqual(df.iloc[0, 0], 1.0)
+      self.assertEqual(ser.iloc[0], 10.0)
+      self.assertEqual(cloned_tuple[1].display(), 'series:66.0')
+
+    with self.subTest('dict_cloning'):
+      df = make_df()
+      ser = make_series()
+      orig_dict = {'df': df, 'nested': [ser]}
+      cloned_dict = utils.clone_with_metadata(orig_dict)
+      self.assertIsNot(cloned_dict, orig_dict)
+      self.assertIsNot(cloned_dict['df'], df)
+      self.assertIsNot(cloned_dict['nested'], orig_dict['nested'])
+      self.assertIsNot(cloned_dict['nested'][0], ser)
+      cloned_dict['df'].iloc[0, 0] = 77.0
+      cloned_dict['nested'][0].iloc[0] = 88.0
+      self.assertEqual(df.iloc[0, 0], 1.0)
+      self.assertEqual(ser.iloc[0], 10.0)
+      self.assertEqual(cloned_dict['nested'][0].display(), 'series:88.0')
+
+    with self.subTest('scalar_passthrough'):
+      df = make_df()
+      self.assertEqual(utils.clone_with_metadata(42), 42)
+      self.assertIsNone(utils.clone_with_metadata(None))
+      self.assertEqual(utils.copy_meterstick_metadata(df, 42), 42)
+
 
 if __name__ == '__main__':
   absltest.main()

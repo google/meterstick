@@ -393,12 +393,11 @@ class Metric(object):
   def save_to_cache(self, key, val, split_by=None):
     if not isinstance(key, utils.CacheKey):
       key = self.wrap_cache_key(key, split_by)
-    val = val.copy() if isinstance(val, (pd.Series, pd.DataFrame)) else val
-    self.cache[key] = val
+    self.cache[key] = utils.clone_with_metadata(val)
 
   def get_cached(self, key):
     key = key if isinstance(key, utils.CacheKey) else self.wrap_cache_key(key)
-    return self.cache[key]
+    return utils.clone_with_metadata(self.cache[key])
 
   def in_cache(self, key):
     key = key if isinstance(key, utils.CacheKey) else self.wrap_cache_key(key)
@@ -1276,12 +1275,7 @@ class MetricList(Metric):
       try:
         child = self.compute_util_metric_on(
             m, df, split_by, return_dataframe=self.children_return_dataframe)
-        if isinstance(child, pd.DataFrame):
-          if self.name_tmpl:
-            child.columns = [self.name_tmpl.format(c) for c in child.columns]
-        if isinstance(child, pd.Series):
-          if self.name_tmpl:
-            child.name = self.name_tmpl.format(child.name)
+        child = utils.apply_name_tmpl(self.name_tmpl, child)
         res.append(child)
       except Exception as e:  # pylint: disable=broad-except
         print('Warning: %s failed for reason %s.' % (m.name, repr(e)))
@@ -1291,8 +1285,7 @@ class MetricList(Metric):
     if isinstance(children, list):
       children = self.to_dataframe(children)
     if isinstance(children, pd.DataFrame):
-      if self.name_tmpl:
-        children.columns = [self.name_tmpl.format(c) for c in children.columns]
+      children = utils.apply_name_tmpl(self.name_tmpl, children)
     elif not isinstance(children, pd.Series):
       children = pd.DataFrame({self.name: [children]})
     if self.columns:
