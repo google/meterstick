@@ -3133,6 +3133,20 @@ class CommonTest(parameterized.TestCase):
       res = ml.compute_on(df, 'slice')
       self.assertIn(('L mean(x) Percent Change', 'Value'), res.columns)
 
+  @parameterized.named_parameters(
+      ('distribution', operations.Distribution('grp')),
+      ('abs_change', operations.AbsoluteChange('grp', 0)),
+      ('pct_change', operations.PercentChange('grp', 0)),
+  )
+  def test_operation_call_deepcopies_unbound_template(self, template):
+    bound1 = template(metrics.Sum('x'))
+    bound2 = template(metrics.Mean('y'))
+    self.assertIsNot(bound1, template)
+    self.assertIsNot(bound2, template)
+    self.assertEmpty(template.children)
+    self.assertEqual(bound1.child, metrics.Sum('x'))
+    self.assertEqual(bound2.child, metrics.Mean('y'))
+
 
 if __name__ == '__main__':
   absltest.main()

@@ -203,8 +203,9 @@ class Operation(metrics.Metric):
     )
 
   def __call__(self, child: metrics.Metric):
-    op = copy.deepcopy(self) if self.child else self
-    op.name = op.name_tmpl.format(utils.get_name(child))
+    op = copy.deepcopy(self)
+    if op.name_tmpl:
+      op.name = op.name_tmpl.format(utils.get_name(child))
     op.children = (child,)
     return op
 
