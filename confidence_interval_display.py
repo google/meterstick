@@ -135,6 +135,19 @@ def _is_scalar_na(val):
   return pd.api.types.is_scalar(val) and bool(pd.isna(val))
 
 
+def _to_bool_mask(series):
+  """Coerces a boolean or nullable Series to strict bool dtype."""
+  if pd.api.types.is_bool_dtype(series) and not isinstance(
+      series.dtype, pd.CategoricalDtype
+  ):
+    return series.fillna(False).astype(bool)
+  return pd.Series(
+      [False if _is_scalar_na(x) else bool(x) for x in series],
+      index=series.index,
+      dtype=bool,
+  )
+
+
 def _natural_sort_key(series):
   """Sort key that performs natural sorting across mixed types and embedded numbers."""
   if isinstance(series.dtype, pd.CategoricalDtype) or not (
@@ -206,6 +219,9 @@ def _sorted_long_to_wide(df, dims, sort_by):
   if has_placeholder:
     df['_placeholder'] = 42
     existing_index_cols = ['_placeholder']
+  for col in val_cols:
+    if pd.api.types.is_object_dtype(df[col]):
+      df[col] = df[col].where(df[col].notna(), np.nan)
   # Object columns will get dropped during the unstack().
   df = df.astype({c: 'float64' for c in val_cols})
   for col in existing_index_cols:
@@ -340,12 +356,18 @@ def _pre_aggregate_df(
   if auto_add_description:
     is_ctrl = df['Is_Control'] if 'Is_Control' in df else None
     if is_ctrl is not None:  # ctrl id could be 0 or ''.
-      is_ctrl = ['Control' if x else 'Not Control' for x in is_ctrl]
+      is_ctrl = [
+          'Control' if (not pd.isna(x) and bool(x)) else 'Not Control'
+          for x in is_ctrl
+      ]
       if 'Description' not in df:
         df['Description'] = is_ctrl
       else:
-        df['Description'] = df['Description'].where(
-            df['Description'].astype(bool), is_ctrl)  # Only fills empty cells
+        desc = df['Description']
+        desc_mask = desc.notna() & desc.astype(str).ne('')
+        if not desc_mask.all():
+          # Cast to object so Categorical/StringDtype accept fill values.
+          df['Description'] = desc.astype(object).where(desc_mask, is_ctrl)
 
   if show_control:
     if 'Is_Control' in df:
@@ -570,14 +592,14 @@ def dimension_formatter(x,
   description = x.get('Description')
   expr_id = x.get('Experiment_Id')
   d = []
-  if description:
+  if not _is_scalar_na(description) and bool(str(description)):
     d.append(
         span(
             html.escape(str(description), quote=True),
             'ci-display-description-text',
         )
     )
-  if expr_id is not None:
+  if not _is_scalar_na(expr_id):
     d.append(
         span(html.escape(str(expr_id), quote=True), 'ci-display-experiment-id')
     )
@@ -778,14 +800,22 @@ def _add_is_control_and_control_id(df, ctrl_id):
     A DataFrame. Is_Control and Control_Id are either both presented or neither.
   """
   if 'Experiment_Id' not in df:
+    if 'Is_Control' in df:
+      df['Is_Control'] = _to_bool_mask(df['Is_Control'])
     return df
   if ctrl_id is None:
-    if 'Is_Control' not in df and 'Control_Id' in df and 'Experiment_Id' in df:
-      df['Is_Control'] = df['Control_Id'] == df['Experiment_Id']
+    if 'Is_Control' in df:
+      df['Is_Control'] = _to_bool_mask(df['Is_Control'])
+    elif 'Control_Id' in df and 'Experiment_Id' in df:
+      df['Is_Control'] = _to_bool_mask(
+          df['Control_Id'].astype(object) == df['Experiment_Id'].astype(object)
+      )
     return df
 
   if not isinstance(ctrl_id, dict):
-    df['Is_Control'] = df['Experiment_Id'] == ctrl_id
+    df['Is_Control'] = _to_bool_mask(
+        df['Experiment_Id'].astype(object) == ctrl_id
+    )
     df['Control_Id'] = ctrl_id
     return df
 
@@ -796,8 +826,12 @@ def _add_is_control_and_control_id(df, ctrl_id):
     for e in exp_ids:
       ctrl_id_lookup[e] = ctrl
     ctrl_id_lookup[ctrl] = ctrl  # The control of a control is itself.
-  df['Is_Control'] = df['Experiment_Id'].apply(lambda k: k in ctrl_id)
-  df['Control_Id'] = df['Experiment_Id'].apply(ctrl_id_lookup.get)
+  df['Is_Control'] = _to_bool_mask(
+      df['Experiment_Id'].apply(lambda k: not _is_scalar_na(k) and k in ctrl_id)
+  )
+  df['Control_Id'] = df['Experiment_Id'].apply(
+      lambda k: None if _is_scalar_na(k) else ctrl_id_lookup.get(k)
+  )
   return df
 
 

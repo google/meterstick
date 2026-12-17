@@ -1558,5 +1558,156 @@ class NonFiniteAndFormatterGuardTest(parameterized.TestCase):
     self.assertTrue(confidence_interval_display._is_integer_column(int_series))
 
 
+class NullableMetadataDtypeTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      dict(testcase_name='none', na_val=None),
+      dict(testcase_name='nan', na_val=np.nan),
+      dict(testcase_name='pd_na', na_val=pd.NA),
+  )
+  def test_dimension_formatter_omits_na_description_and_expr_id(self, na_val):
+    rendered = confidence_interval_display.dimension_formatter({
+        'Description': na_val,
+        'Experiment_Id': na_val,
+        'Dim_0': 'US',
+    })
+    self.assertNotIn('ci-display-description-text', rendered)
+    self.assertNotIn('ci-display-experiment-id', rendered)
+    self.assertIn('US', rendered)
+
+  def test_description_mapping_with_categorical_nas(self):
+    df = pd.DataFrame({
+        'Experiment_Id': ['ctrl', 'exp1', 'exp2'],
+        'Is_Control': [True, False, False],
+        'Description': pd.Categorical([None, 'Arm 1', '']),
+        'Metric': ['M1', 'M1', 'M1'],
+        'Value': [10.0, 12.0, 11.0],
+        'Ratio': [np.nan, 0.2, 0.1],
+        'CI_Lower': [np.nan, 0.05, -0.1],
+        'CI_Upper': [np.nan, 0.35, 0.3],
+    })
+    out = confidence_interval_display.get_formatted_df(
+        df,
+        aggregate_dimensions=False,
+        show_control=True,
+        display_expr_info=True,
+    )
+    self.assertEqual(
+        list(out['Description']),
+        ['<div>Control</div>', '<div>Arm 1</div>', '<div>Not Control</div>'],
+    )
+
+  def test_nullable_boolean_is_control_support(self):
+    df = pd.DataFrame({
+        'Experiment_Id': ['ctrl', 'exp1', 'exp2'],
+        'Is_Control': pd.Series([True, False, pd.NA], dtype='boolean'),
+        'Metric': ['M1', 'M1', 'M1'],
+        'Value': [10.0, 12.0, 11.0],
+        'Ratio': [np.nan, 0.2, 0.1],
+        'CI_Lower': [np.nan, 0.05, -0.1],
+        'CI_Upper': [np.nan, 0.35, 0.3],
+    })
+    hidden = confidence_interval_display.get_formatted_df(
+        df, aggregate_dimensions=False, show_control=False
+    )
+    self.assertLen(hidden, 2)
+
+  def test_pre_aggregate_handles_object_numeric_na_and_string_id(self):
+    df = pd.DataFrame({
+        'Experiment_Id': pd.Series(['ctrl', 'exp1', 'exp2'], dtype='string'),
+        'Is_Control': [True, False, False],
+        'Metric': ['M1', 'M1', 'M1'],
+        'Value': pd.Series([10.0, 12.0, pd.NA], dtype=object),
+        'Ratio': pd.Series([pd.NA, 0.2, 0.1], dtype=object),
+        'CI_Lower': [np.nan, 0.05, -0.1],
+        'CI_Upper': [np.nan, 0.35, 0.3],
+    })
+    out = confidence_interval_display.get_formatted_df(
+        df,
+        aggregate_dimensions=False,
+        show_control=True,
+        display_expr_info=True,
+    )
+    self.assertLen(out, 3)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='categorical_columns',
+          make_df=lambda: pd.DataFrame({
+              'Experiment_Id': pd.Categorical(['c1', 'e1']),
+              'Control_Id': pd.Categorical(['c1', 'c1']),
+          }),
+          ctrl_id=None,
+          expected_is_control=[True, False],
+          expected_control_id=None,
+      ),
+      dict(
+          testcase_name='scalar_ctrl_id_string_dtype',
+          make_df=lambda: pd.DataFrame({
+              'Experiment_Id': pd.Series(['c1', 'e1', pd.NA], dtype='string'),
+          }),
+          ctrl_id='c1',
+          expected_is_control=[True, False, False],
+          expected_control_id=None,
+      ),
+      dict(
+          testcase_name='dict_ctrl_id_string_dtype',
+          make_df=lambda: pd.DataFrame({
+              'Experiment_Id': pd.Series(['c1', 'e1', pd.NA], dtype='string'),
+          }),
+          ctrl_id={'c1': ['e1']},
+          expected_is_control=[True, False, False],
+          expected_control_id=['c1', 'c1', None],
+      ),
+  )
+  def test_add_is_control_handles_categorical_string_and_dict_na(
+      self, make_df, ctrl_id, expected_is_control, expected_control_id
+  ):
+    res = confidence_interval_display._add_is_control_and_control_id(
+        make_df(), ctrl_id=ctrl_id
+    )
+    self.assertEqual(res['Is_Control'].dtype, np.dtype(bool))
+    self.assertEqual(list(res['Is_Control']), expected_is_control)
+    if expected_control_id is not None:
+      self.assertEqual(list(res['Control_Id']), expected_control_id)
+
+  def test_to_bool_mask_supports_tuples(self):
+    mask = confidence_interval_display._to_bool_mask(
+        pd.Series([('a', 'b'), (), None], dtype=object)
+    )
+    self.assertEqual(list(mask), [True, False, False])
+
+  def test_add_is_control_supports_tuples(self):
+    df = pd.DataFrame({
+        'Experiment_Id': pd.Series([('c', 1), ('e', 2), None], dtype=object),
+    })
+    res = confidence_interval_display._add_is_control_and_control_id(
+        df, ctrl_id={('c', 1): [('e', 2)]}
+    )
+    self.assertEqual(list(res['Is_Control']), [True, False, False])
+    self.assertEqual(list(res['Control_Id']), [('c', 1), ('c', 1), None])
+
+  def test_dimension_formatter_supports_tuples(self):
+    rendered = confidence_interval_display.dimension_formatter(
+        {'Description': ('a', 'b'), 'Experiment_Id': ('e', 2)}
+    )
+    self.assertIn('(&#x27;a&#x27;, &#x27;b&#x27;)', rendered)
+    self.assertIn('(&#x27;e&#x27;, 2)', rendered)
+
+  def test_to_bool_mask_handles_categorical_true_only(self):
+    cat_mask = confidence_interval_display._to_bool_mask(
+        pd.Series(pd.Categorical([True, None]))
+    )
+    self.assertEqual(cat_mask.dtype, np.dtype(bool))
+    self.assertEqual(list(cat_mask), [True, False])
+
+    df = pd.DataFrame({'Experiment_Id': pd.Series(pd.Categorical(['c1']))})
+    res = confidence_interval_display._add_is_control_and_control_id(
+        df, ctrl_id={'c1': ['e1']}
+    )
+    self.assertEqual(res['Is_Control'].dtype, np.dtype(bool))
+    self.assertEqual(list(res['Is_Control']), [True])
+
+
 if __name__ == '__main__':
   absltest.main()
