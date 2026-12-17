@@ -2849,7 +2849,7 @@ class Jackknife(MetricWithCI):
         + [self.unit]
         + list(utils.get_extra_split_by(self, return_superset=True))
     )
-    df_slices = df.groupby(all_split_by, observed=True).first().iloc[:, [0]]
+    df_slices = df.groupby(all_split_by, observed=True).size().to_frame('_size')
     for key, each_bucket in precomputed.items():
       self.precompute_sum_or_count_for_jackknife(
           key, each_bucket, split_by, df_slices
@@ -3394,7 +3394,7 @@ class Bootstrap(MetricWithCI):
       idx = grped.indices
       n_units = len(idx)
       # Create a DataFrame of unique units to sample from.
-      units_df = pd.DataFrame(index=grped[df.columns[0]].nth(0).index)
+      units_df = pd.DataFrame(index=grped.size().index)
       # Add positions of each unit in the df to use .iloc later. This is faster
       # than using .set_index and .loc later.
       units_df['df_pos'] = [idx[k] for k in units_df.index]
@@ -3603,8 +3603,8 @@ class PoissonBootstrap(Bootstrap):
     if self.unit:
       grp_by = (split_by or []) + [self.unit]
       grped = df.groupby(grp_by, observed=True)
-      idx_rows = np.array([*grped.indices.values()], dtype=object)
-      idx_vals = grped.first().index
+      idx_vals = grped.size().index
+      idx_rows = np.array([grped.indices[k] for k in idx_vals], dtype=object)
       n = len(grped.indices)
       weight_col = utils.get_unique_prefix(df)
       # Poisson(1) generates a number under 6 with >99.9% probability. The
@@ -3925,7 +3925,7 @@ def get_preaggregated_data(m, df, split_by):
       + ([m.unit] if m.unit else [])
       + list(utils.get_extra_split_by(m, return_superset=True))
   )
-  original_idx = df.groupby(all_split_by, observed=True).first().iloc[:, [0]]
+  original_idx = df.groupby(all_split_by, observed=True).size()
   filter_in_leaf = utils.push_filters_to_leaf(m)
   leafs = metrics.MetricList(tuple(set(utils.get_leaf_metrics(filter_in_leaf))))
   preagg_df = m.compute_util_metric_on(leafs, df, all_split_by)

@@ -1482,6 +1482,44 @@ class JackknifeTests(parameterized.TestCase):
     expected.columns.name = 'Metric'
     testing.assert_frame_equal(output, expected)
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='jackknife_only_unit_col',
+          op_cls=operations.Jackknife,
+          op_kwargs={},
+          split_by=None,
+      ),
+      dict(
+          testcase_name='jackknife_split_and_unit_only',
+          op_cls=operations.Jackknife,
+          op_kwargs={},
+          split_by='grp',
+      ),
+      dict(
+          testcase_name='bootstrap_only_unit_col',
+          op_cls=operations.Bootstrap,
+          op_kwargs={'n_replicates': 20},
+          split_by=None,
+      ),
+      dict(
+          testcase_name='poisson_bootstrap_split_and_unit_only',
+          op_cls=operations.PoissonBootstrap,
+          op_kwargs={'n_replicates': 20},
+          split_by='grp',
+      ),
+  )
+  def test_zero_non_groupby_columns_resampling(
+      self, op_cls, op_kwargs, split_by
+  ):
+    cols = ['unit'] if split_by is None else ['grp', 'unit']
+    df = pd.DataFrame({
+        'grp': ['A', 'A', 'A', 'B', 'B', 'B'],
+        'unit': [1, 2, 3, 1, 2, 3],
+    })[cols]
+    m = op_cls('unit', metrics.Count('unit'), **op_kwargs)
+    res = m.compute_on(df, split_by)
+    self.assertFalse(res.empty)
+
   def test_display_simple_metric_split_by(self):
     df = pd.DataFrame({
         'x': np.arange(0, 3, 0.5),
