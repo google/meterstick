@@ -3147,6 +3147,80 @@ class CommonTest(parameterized.TestCase):
     self.assertEqual(bound1.child, metrics.Sum('x'))
     self.assertEqual(bound2.child, metrics.Mean('y'))
 
+  @parameterized.named_parameters(
+      ('none', None, 0),
+      ('empty_list', metrics.MetricList([]), 0),
+      ('scalar_metric', metrics.Sum('x'), 1),
+      (
+          'cuped_multi_covariates_single_child',
+          operations.CUPED(
+              'grp',
+              0,
+              metrics.Sum('x'),
+              [metrics.Sum('x'), metrics.Sum('y')],
+              'grp4',
+          ),
+          1,
+      ),
+      (
+          'prepost_multi_child_single_covariate',
+          operations.PrePostChange(
+              'grp',
+              0,
+              [metrics.Sum('x'), metrics.Mean('x')],
+              metrics.Sum('y'),
+              'grp4',
+          ),
+          2,
+      ),
+      (
+          'log_pct_ci_with_confidence',
+          operations.LogTransformedPercentChangeWithCI(
+              'grp',
+              0,
+              'cookie',
+              0.9,
+              metrics.MetricList([metrics.Mean('x'), metrics.Mean('y')]),
+          ),
+          6,
+      ),
+      (
+          'log_pct_ci_without_confidence',
+          operations.LogTransformedPercentChangeWithCI(
+              'grp', 0, 'cookie', None, metrics.Mean('x')
+          ),
+          2,
+      ),
+      (
+          'linear_model_with_intercept',
+          models.LinearRegression(
+              metrics.Sum('x'),
+              [metrics.Sum('y'), metrics.Mean('x')],
+              'grp',
+              fit_intercept=True,
+          ),
+          3,
+      ),
+      (
+          'linear_model_without_intercept',
+          models.LinearRegression(
+              metrics.Sum('x'),
+              [metrics.Sum('y'), metrics.Mean('x')],
+              'grp',
+              fit_intercept=False,
+          ),
+          2,
+      ),
+      (
+          'linear_model_unpopulated',
+          models.LinearRegression(fit_intercept=True),
+          0,
+      ),
+      ('quantile_multi', metrics.Quantile('x', [0.25, 0.5, 0.75]), 3),
+  )
+  def test_count_features_edge_cases(self, metric, expected):
+    self.assertEqual(operations.count_features(metric), expected)
+
 
 if __name__ == '__main__':
   absltest.main()

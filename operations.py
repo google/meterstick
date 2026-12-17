@@ -32,7 +32,18 @@ from scipy import stats
 
 
 def count_features(m: Any = None):
-  """Gets the width of the result of m.compute_on()."""
+  """Gets the width of the result of m.compute_on().
+
+  For `Model` instances, returns the per-model predictor count
+  `k + int(fit_intercept)` (`0` when unpopulated); note that multi-class
+  `LogisticRegression` expands outputs per class after fitting.
+
+  Args:
+    m: A Metric, Operation, Model, or constant value.
+
+  Returns:
+    The number of output columns produced by `m.compute_on()`.
+  """
   if not m:
     return 0
   if not isinstance(m, metrics.Metric):
@@ -45,9 +56,19 @@ def count_features(m: Any = None):
         if m.confidence
         else count_features(m.child) * 2
     )
-  if isinstance(m, (CUPED, PrePostChange)):
-    return count_features(m.covariates)
+  if isinstance(m, LogTransformedPercentChangeWithCI):
+    return count_features(m.child) * (3 if m.ci_method.confidence else 2)
   if isinstance(m, Operation):
+    if (
+        hasattr(type(m), 'k')
+        and hasattr(m, 'fit_intercept')
+        and hasattr(m, 'model')
+    ):
+      return (
+          getattr(m, 'k') + (1 if getattr(m, 'fit_intercept') else 0)
+          if m.children
+          else 0
+      )
     return count_features(m.child)
   if isinstance(m, metrics.CompositeMetric):
     return max([count_features(i) for i in m.children])
