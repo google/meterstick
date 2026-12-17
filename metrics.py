@@ -104,6 +104,39 @@ def _neg(x, _):
   return -x
 
 
+def _normalize_where(where):
+  """Normalizes where filter(s) into a deduplicated tuple of strings or None."""
+  if where is None:
+    return None
+  if isinstance(where, str):
+    items = (where,)
+  elif isinstance(where, sql.Filter):
+    items = (where.cond,)
+  elif isinstance(where, sql.Filters):
+    items = [sql.Filter(f).cond for f in where.children]
+  else:
+    items = list(where)
+  cleaned = []
+  for item in items:
+    if item is None:
+      continue
+    if isinstance(item, sql.Filter):
+      text = item.cond
+    elif isinstance(item, sql.Filters):
+      sub = _normalize_where(item)
+      if sub:
+        cleaned.extend(sub)
+      continue
+    elif isinstance(item, str):
+      text = item
+    else:
+      raise TypeError(f'Unsupported where clause type: {type(item).__name__}')
+    text = text.strip()
+    if text:
+      cleaned.append(text)
+  return tuple(dict.fromkeys(cleaned)) or None
+
+
 # Classes we built so caching across instances can be enabled with confidence.
 BUILT_INS = [
     # Metrics
@@ -295,30 +328,22 @@ class Metric(object):
 
   @property
   def where(self):
-    if isinstance(self.where_, (list, tuple)):
-      where_ = self.where_
-      if len(where_) > 1:
-        where_ = (f'({i})' for i in sorted(where_))
-      return ' and '.join(where_)
-    return self.where_
+    where_ = _normalize_where(self.where_)
+    if not where_:
+      return None
+    if len(where_) == 1:
+      return where_[0]
+    return ' and '.join(f'({i})' for i in sorted(where_))
 
   @where.setter
   def where(self, where):
-    if where is None:
-      self.where_ = None
-    elif isinstance(where, str):
-      self.where_ = (where,)
-    else:
-      self.where_ = tuple(where)
+    self.where_ = _normalize_where(where)
 
   def add_where(self, where):
-    if where is None:
-      return self
-    where = [where] if isinstance(where, str) else list(where) or []
-    if not self.where_:
-      self.where = where
-    else:
-      self.where = tuple(set(list(self.where_) + where))
+    cleaned = _normalize_where(where)
+    if cleaned:
+      existing = _normalize_where(self.where_) or ()
+      self.where = tuple(dict.fromkeys(existing + cleaned))
     return self
 
   def _compute_with_caching_and_postprocessing(
@@ -388,7 +413,8 @@ class Metric(object):
     if key and not isinstance(key, utils.CacheKey) and self.cache_key:
       key = self.cache_key.replace_key(key)
     key = key or self.cache_key
-    return utils.CacheKey(self, key, where or self.where_, split_by, slice_val)
+    where_arg = _normalize_where(where) or _normalize_where(self.where_)
+    return utils.CacheKey(self, key, where_arg, split_by, slice_val)
 
   def save_to_cache(self, key, val, split_by=None):
     if not isinstance(key, utils.CacheKey):
@@ -702,8 +728,9 @@ class Metric(object):
         return self.to_series_or_number_if_not_operation(res)
       except NotImplementedError:
         pass
-    if self.where:
-      table = sql.Sql(None, table, self.where)
+    where_ = _normalize_where(self.where_)
+    if where_:
+      table = sql.Sql(None, table, sql.Filters(where_))
     try:
       res = self.compute_on_sql_mixed_mode(table, split_by, execute, mode)
       return self.to_series_or_number_if_not_operation(res)
@@ -1161,8 +1188,9 @@ class Metric(object):
       Metric.
     """
     fingerprint: dict[str, Any] = {'class': self.__class__}
-    if self.where_:
-      fingerprint['where'] = sorted(self.where_)
+    norm_where = _normalize_where(self.where_)
+    if norm_where:
+      fingerprint['where'] = sorted(norm_where)
     # Caching across instances is tricky so only turned on for built-ins and
     # custom Metrics with cache_across_instances being True. Otherwise different
     # instances of the same class are always saved under different keys.
@@ -1344,7 +1372,7 @@ class MetricList(Metric):
     for child in self.children:
       if not isinstance(child, Metric):
         raise ValueError('%s is not a Metric so cannot be unwrapped.' % child)
-      if self.where_:
+      if _normalize_where(self.where_):
         child = copy.deepcopy(child)
         child.add_where(self.where_)
       if isinstance(child, MetricList):

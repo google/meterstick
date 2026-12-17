@@ -1346,5 +1346,46 @@ class TestCaching(parameterized.TestCase):
     )
 
 
+class WhereNormalizationTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      ('none', None, None, None),
+      ('empty_str', '', None, None),
+      ('whitespace_only', '   \t\n ', None, None),
+      ('empty_list', [], None, None),
+      ('blank_entries', ['', '  ', None], None, None),
+      ('trimmed_str', '  X > 0  ', ('X > 0',), 'X > 0'),
+      (
+          'dedup_and_trim',
+          [' X > 0 ', 'X > 0', ' Y < 5 '],
+          ('X > 0', 'Y < 5'),
+          '(X > 0) and (Y < 5)',
+      ),
+  )
+  def test_where_normalization(self, raw_where, expected_where_, expected_str):
+    m = metrics.Sum('X', where=raw_where)
+    self.assertEqual(m.where_, expected_where_)
+    self.assertEqual(m.where, expected_str)
+
+  def test_where_unsupported_type_raises_type_error(self):
+    with self.assertRaisesRegex(TypeError, 'Unsupported where clause type'):
+      metrics.Sum('X', where=[123])
+
+  def test_add_where_deduplicates_and_ignores_blank(self):
+    m = metrics.Sum('X', where='  X > 0 ')
+    m.add_where('   ')
+    m.add_where(['X > 0', ' Y < 5 '])
+    self.assertEqual(m.where_, ('X > 0', 'Y < 5'))
+
+  def test_raw_string_where_underscore_no_anagram_fingerprint_collision(self):
+    m1 = metrics.Sum('X')
+    m2 = metrics.Sum('X')
+    m1.where_ = 'x > 1'
+    m2.where_ = '1 > x'
+    self.assertNotEqual(m1.get_fingerprint(), m2.get_fingerprint())
+    self.assertEqual(m1.where, 'x > 1')
+    self.assertEqual(m2.where, '1 > x')
+
+
 if __name__ == '__main__':
   absltest.main()
