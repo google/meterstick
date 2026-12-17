@@ -18,7 +18,9 @@ from __future__ import division
 from __future__ import print_function
 
 import copy
+import decimal
 import html
+import numbers
 import re
 
 import numpy as np
@@ -118,6 +120,19 @@ def _dim_sort_key(col):
     if suffix.isdecimal():
       return (0, int(suffix), col)
   return (1, 0, col)
+
+
+def _is_real_number(val):
+  return isinstance(val, (numbers.Real, decimal.Decimal)) and not isinstance(
+      val, (bool, np.bool_)
+  )
+
+
+def _is_scalar_na(val):
+  """Returns True only for scalar NA values, avoiding array-like errors."""
+  if isinstance(val, decimal.Decimal):
+    return val.is_nan()
+  return pd.api.types.is_scalar(val) and bool(pd.isna(val))
 
 
 def _natural_sort_key(series):
@@ -415,6 +430,17 @@ class MetricFormatter(object):
     }
     self.unit_lookup = {'percent': '%', 'pp': 'pp'}
 
+  def _format_ci_bound(self, bound, val_format):
+    """Formats a single CI bound safely for NA or non-numeric values."""
+    if _is_scalar_na(bound):
+      return 'N/A'
+    if isinstance(bound, (str, bool, np.bool_)):
+      return str(bound)
+    try:
+      return val_format.format(bound)
+    except (TypeError, ValueError, OverflowError):
+      return str(bound)
+
   def _format_value(self, val, form, is_ci=False):
     """Formats val in the required form.
 
@@ -431,13 +457,18 @@ class MetricFormatter(object):
     if isinstance(val, str):
       res = val + ' ' + unit
     elif not is_ci:
-      if pd.isnull(val):
+      if _is_scalar_na(val):
         res = 'N/A'
+      elif isinstance(val, (bool, np.bool_)):
+        res = f'{val} {unit}' if unit else str(val)
       else:
-        res = val_format.format(val) + unit
+        try:
+          res = val_format.format(val) + unit
+        except (TypeError, ValueError, OverflowError):
+          res = f'{val!s} {unit}' if unit else str(val)
     else:
-      ci_lower = 'N/A' if pd.isnull(val[0]) else val_format.format(val[0])
-      ci_upper = 'N/A' if pd.isnull(val[1]) else val_format.format(val[1])
+      ci_lower = self._format_ci_bound(val[0], val_format)
+      ci_upper = self._format_ci_bound(val[1], val_format)
       res = '[{}, {}]'.format(ci_lower, ci_upper)
       if unit:
         res = res + ' ' + unit
@@ -461,20 +492,34 @@ class MetricFormatter(object):
       return div('N/A')
 
     value, ratio, ci_lower, ci_upper = x
-    if self.metric_formats['Value'] == 'percent':
+    value_format = self.metric_formats['Value']
+    if value_format == 'percent':
       # This makes more sense for the default case as the units of ratio and
       # value differ by 100.
-      value *= 100.0
+      if _is_real_number(value) and not _is_scalar_na(value):
+        try:
+          is_exact = isinstance(value, decimal.Decimal) or (
+              isinstance(value, int) and not isinstance(value, np.integer)
+          )
+          value *= 100 if is_exact else 100.0
+        except (
+            TypeError,
+            ValueError,
+            OverflowError,
+            decimal.DecimalException,
+        ):
+          value_format = 'absolute'
 
-    value_formatted = self._format_value(value, self.metric_formats['Value'])
+    value_formatted = self._format_value(value, value_format)
     ratio_formatted = self._format_value(ratio, self.metric_formats['Ratio'])
     ratio_formatted = span(ratio_formatted, 'ci-display-ratio')
-    ci_formatted = self._format_value([ci_lower, ci_upper],
-                                      self.metric_formats['Ratio'], True)
+    ci_formatted = self._format_value(
+        [ci_lower, ci_upper], self.metric_formats['Ratio'], True
+    )
     ci_formatted = span(ci_formatted, 'ci-display-ci-range')
-    if pd.isnull(ratio):
+    if _is_scalar_na(ratio):
       return div(value_formatted, 'ci-display-cell')
-    elif pd.isnull(value):
+    elif _is_scalar_na(value):
       if self.hide_null_ctrl:
         res = line_break_join([ratio_formatted, ci_formatted])
       else:
@@ -483,14 +528,20 @@ class MetricFormatter(object):
       res = line_break_join([value_formatted, ratio_formatted, ci_formatted])
     res = div(res)
 
-    ci_lower = ci_lower if ci_lower is not None else 0
-    ci_upper = ci_upper if ci_upper is not None else 0
-    if ((ci_lower > 0 and not self.if_flip_color) or
-        (ci_upper < 0 and self.if_flip_color)):
-      return div(res, 'ci-display-good-change ci-display-cell')
-    if ((ci_upper < 0 and not self.if_flip_color) or
-        (ci_lower > 0 and self.if_flip_color)):
-      return div(res, 'ci-display-bad-change ci-display-cell')
+    if (
+        _is_real_number(ci_lower)
+        and _is_real_number(ci_upper)
+        and not _is_scalar_na(ci_lower)
+        and not _is_scalar_na(ci_upper)
+    ):
+      if (ci_lower > 0 and not self.if_flip_color) or (
+          ci_upper < 0 and self.if_flip_color
+      ):
+        return div(res, 'ci-display-good-change ci-display-cell')
+      if (ci_upper < 0 and not self.if_flip_color) or (
+          ci_lower > 0 and self.if_flip_color
+      ):
+        return div(res, 'ci-display-bad-change ci-display-cell')
     return div(res, 'ci-display-cell')
 
 
@@ -584,11 +635,22 @@ def _is_integer_column(col_series):
   for x in col_series:
     if isinstance(x, (list, tuple)) and x:
       val = x[0]
-      if val is not None and not pd.isna(val):
-        vals.append(val)
+      if _is_scalar_na(val):
+        continue
+      if not _is_real_number(val):
+        return False
+      try:
+        if not np.isfinite(float(val)):
+          return False
+      except (TypeError, ValueError, OverflowError):
+        return False
+      vals.append(val)
   if not vals:
     return False
-  return all(abs(v - round(v)) < 1e-9 for v in vals)
+  try:
+    return all(abs(v - round(v)) < 1e-9 for v in vals)
+  except (TypeError, ValueError, OverflowError):
+    return False
 
 
 def _get_formatter(df,

@@ -17,6 +17,7 @@ from __future__ import division
 from __future__ import print_function
 
 import contextlib
+import decimal
 import importlib
 import importlib.abc
 import io
@@ -1456,6 +1457,105 @@ class HtmlEscapingTest(absltest.TestCase):
     )
     self.assertEqual(fmts[0]('ctrl_1'), '<div>ctrl_1</div>')
     self.assertEqual(fmts[0]('<b>x</b>'), '<div>&lt;b&gt;x&lt;/b&gt;</div>')
+
+
+class NonFiniteAndFormatterGuardTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      dict(testcase_name='pos_inf', val=float('inf')),
+      dict(testcase_name='neg_inf', val=float('-inf')),
+      dict(testcase_name='bool_val', val=True),
+      dict(testcase_name='str_val', val='100'),
+      dict(testcase_name='huge_int', val=10**400),
+  )
+  def test_is_integer_column_rejects_non_finite_and_non_numeric(self, val):
+    series = pd.Series([(val, 0.0, 0.0, 0.0), (10.0, 0.0, 0.0, 0.0)])
+    self.assertFalse(confidence_interval_display._is_integer_column(series))
+
+  @parameterized.named_parameters(
+      dict(testcase_name='lower_na_upper_pos', ci_lower=np.nan, ci_upper=2.0),
+      dict(testcase_name='lower_pos_upper_na', ci_lower=2.0, ci_upper=np.nan),
+      dict(testcase_name='lower_na_upper_neg', ci_lower=None, ci_upper=-2.0),
+      dict(testcase_name='both_na', ci_lower=pd.NA, ci_upper=pd.NA),
+      dict(testcase_name='non_numeric_bounds', ci_lower='a', ci_upper='b'),
+  )
+  def test_metric_formatter_one_sided_or_non_numeric_ci_stays_neutral(
+      self, ci_lower, ci_upper
+  ):
+    fmt = confidence_interval_display.MetricFormatter()
+    rendered = fmt((10.0, 1.5, ci_lower, ci_upper))
+    self.assertIn('class="ci-display-cell"', rendered)
+    self.assertNotIn('ci-display-good-change', rendered)
+    self.assertNotIn('ci-display-bad-change', rendered)
+
+  def test_metric_formatter_percent_and_non_numeric_values(self):
+    fmt = confidence_interval_display.MetricFormatter(
+        metric_formats={'Value': 'percent', 'Ratio': 'percent'}
+    )
+    self.assertIn('True %', fmt((True, None, None, None)))
+    self.assertIn('N/A', fmt((pd.NA, None, None, None)))
+    self.assertIn('inf%', fmt((float('inf'), None, None, None)))
+
+  def test_metric_formatter_escapes_html_in_fallback_and_ci_bounds(self):
+    class BadFormat:
+
+      def __str__(self):
+        return '<img src=x>'
+
+    fmt = confidence_interval_display.MetricFormatter()
+    rendered = fmt((BadFormat(), 1.5, '<script>', '<b>'))
+    self.assertNotIn('<img', rendered)
+    self.assertNotIn('<script>', rendered)
+    self.assertIn('&lt;img src=x&gt;', rendered)
+    self.assertIn('[&lt;script&gt;, &lt;b&gt;]', rendered)
+
+  @parameterized.named_parameters(
+      dict(testcase_name='empty_list', val=[]),
+      dict(testcase_name='list_of_ints', val=[1, 2]),
+      dict(testcase_name='numpy_array', val=np.array([1, 2])),
+      dict(testcase_name='single_none_list', val=[None]),
+  )
+  def test_array_like_values_do_not_raise_in_na_checks(self, val):
+    series = pd.Series([(val, 0.0, 0.0, 0.0), (10.0, 0.0, 0.0, 0.0)])
+    self.assertFalse(confidence_interval_display._is_integer_column(series))
+    fmt = confidence_interval_display.MetricFormatter()
+    rendered = fmt((val, val, val, val))
+    self.assertIn('class="ci-display-cell"', rendered)
+    self.assertNotIn('ci-display-good-change', rendered)
+    self.assertNotIn('ci-display-bad-change', rendered)
+
+  def test_decimal_percent_scaling_and_highlighting(self):
+    fmt = confidence_interval_display.MetricFormatter(
+        metric_formats={'Value': 'percent', 'Ratio': 'percent'}
+    )
+    rendered = fmt((
+        decimal.Decimal('0.25'),
+        decimal.Decimal('1.0'),
+        decimal.Decimal('0.5'),
+        decimal.Decimal('1.5'),
+    ))
+    self.assertIn('25.00%', rendered)
+    self.assertIn('ci-display-good-change', rendered)
+
+  def test_decimal_nan_renders_na_without_highlighting(self):
+    fmt = confidence_interval_display.MetricFormatter(
+        metric_formats={'Value': 'percent', 'Ratio': 'percent'}
+    )
+    na_rendered = fmt((
+        decimal.Decimal('NaN'),
+        decimal.Decimal('1.0'),
+        decimal.Decimal('NaN'),
+        decimal.Decimal('1.5'),
+    ))
+    self.assertIn('N/A', na_rendered)
+    self.assertNotIn('ci-display-good-change', na_rendered)
+
+  def test_decimal_integer_column_with_nan(self):
+    int_series = pd.Series([
+        (decimal.Decimal('10.0'), 0.0, 0.0, 0.0),
+        (decimal.Decimal('NaN'), 0.0, 0.0, 0.0),
+    ])
+    self.assertTrue(confidence_interval_display._is_integer_column(int_series))
 
 
 if __name__ == '__main__':
