@@ -2737,7 +2737,7 @@ class Correlation(SimpleMetric):
     if self.weight:
       return
     if self.method != 'pearson':
-      raise ValueError('Only Pearson correlation is supported!')
+      raise NotImplementedError('Only Pearson correlation is supported!')
     return sql.Column((self.var, self.var2), sql.CORR_FN, self.name,  # pyrefly: ignore[bad-argument-type]
                       local_filter)
 
