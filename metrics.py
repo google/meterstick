@@ -730,6 +730,8 @@ class Metric(object):
         pass
     where_ = _normalize_where(self.where_)
     if where_:
+      if isinstance(table, (sql.Sql, sql.Datasource)):
+        table = copy.deepcopy(table)
       table = sql.Sql(None, table, sql.Filters(where_))
     try:
       res = self.compute_on_sql_mixed_mode(table, split_by, execute, mode)
