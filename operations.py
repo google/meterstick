@@ -2286,6 +2286,7 @@ class MetricWithCI(Operation):
       indexes = list(res.index.names)
       if melted:
         indexes = indexes[1:]
+      indexes = [i for i in indexes if i is not None]
       change = get_comparison_child(self)
       if change:
         indexes = [i for i in indexes if i not in change.extra_index]
@@ -2429,7 +2430,7 @@ class MetricWithCI(Operation):
         n_metrics = len(res.columns) // 4
         base = res.iloc[:, -n_metrics:]
         res = res.iloc[:, :3 * n_metrics]
-        base.columns = [change.name_tmpl.format(c) for c in base.columns]
+        base.columns = list(res.columns[::3])
         base = utils.melt(base)
         base.columns = ['_base_value']
 
@@ -2582,49 +2583,56 @@ class MetricWithCI(Operation):
     split_by = [split_by] if isinstance(split_by, str) else list(split_by or [])
     # If self is not root, this function won't be called.
     self._is_root_node = True
-    if self.has_been_preaggregated or not self.can_precompute():
-      if not self.where:
-        return super().to_sql(table, split_by)
-      table = sql.Sql(None, table, self.where)
-      self_no_filter = copy.deepcopy(self)
-      self_no_filter.where = None
-      return self_no_filter.to_sql(table, split_by)
+    try:
+      if self.has_been_preaggregated or not self.can_precompute():
+        if not self.where:
+          return super().to_sql(table, split_by)
+        table = sql.Sql(None, table, self.where)
+        self_no_filter = copy.deepcopy(self)
+        self_no_filter.where = None
+        return self_no_filter.to_sql(table, split_by)
 
-    expanded, _ = utils.get_fully_expanded_equivalent_metric_tree(self)
-    if self != expanded:
-      return expanded.to_sql(table, split_by)
+      expanded, _ = utils.get_fully_expanded_equivalent_metric_tree(self)
+      if self != expanded:
+        return expanded.to_sql(table, split_by)
 
-    expanded.where = None  # The filter has been taken care of in preaggregation
-    expanded = utils.push_filters_to_leaf(expanded)
-    split_by = [split_by] if isinstance(split_by, str) else list(split_by or [])
-    all_split_by = (
-        split_by
-        + list(utils.get_extra_split_by(expanded, return_superset=True))
-        + [expanded.unit]
-    )
-    leaf = utils.get_leaf_metrics(expanded)
-    # The root filter has already been applied in preaggregation.
-    for m in leaf:
-      m.where = sql.Filters(m.where_).remove(self.where_)
-    cols = [
-        l.get_sql_columns(l.where_).set_alias(get_preaggregated_metric_var(l))
-        for l in leaf
-    ]
-    preagg = sql.Sql(cols, table, self.where_, all_split_by)
-    equiv = get_preaggregated_metric_tree(expanded)
-    equiv.unit = sql.Column(equiv.unit).alias
-    split_by = sql.Columns(split_by).aliases
-    for m in equiv.traverse():
-      if isinstance(m, metrics.Metric):
-        m.extra_index = sql.Columns(m.extra_index).aliases
-        m.extra_split_by = sql.Columns(m.extra_split_by).aliases
-    if isinstance(equiv, Bootstrap):
-      # When each unit only has one row after preaggregation, we sample by rows.
-      if not utils.get_extra_split_by(equiv, return_superset=True):
-        equiv.unit = None
-    else:
-      equiv.has_local_filter = any([l.where for l in leaf])
-    return equiv.to_sql(preagg, split_by)
+      expanded.where = (
+          None  # The filter has been taken care of in preaggregation
+      )
+      expanded = utils.push_filters_to_leaf(expanded)
+      split_by = (
+          [split_by] if isinstance(split_by, str) else list(split_by or [])
+      )
+      all_split_by = (
+          split_by
+          + list(utils.get_extra_split_by(expanded, return_superset=True))
+          + [expanded.unit]
+      )
+      leaf = utils.get_leaf_metrics(expanded)
+      # The root filter has already been applied in preaggregation.
+      for m in leaf:
+        m.where = sql.Filters(m.where_).remove(self.where_)
+      cols = [
+          l.get_sql_columns(l.where_).set_alias(get_preaggregated_metric_var(l))
+          for l in leaf
+      ]
+      preagg = sql.Sql(cols, table, self.where_, all_split_by)
+      equiv = get_preaggregated_metric_tree(expanded)
+      equiv.unit = sql.Column(equiv.unit).alias
+      split_by = sql.Columns(split_by).aliases
+      for m in equiv.traverse():
+        if isinstance(m, metrics.Metric):
+          m.extra_index = sql.Columns(m.extra_index).aliases
+          m.extra_split_by = sql.Columns(m.extra_split_by).aliases
+      if isinstance(equiv, Bootstrap):
+        # When each unit only has one row after preaggregation, sample by rows.
+        if not utils.get_extra_split_by(equiv, return_superset=True):
+          equiv.unit = None
+      else:
+        equiv.has_local_filter = any([l.where for l in leaf])
+      return equiv.to_sql(preagg, split_by)
+    finally:
+      self._is_root_node = None
 
   def get_sql_and_with_clause(
       self, table, split_by, global_filter, indexes, local_filter, with_data

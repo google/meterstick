@@ -1520,6 +1520,42 @@ class JackknifeTests(parameterized.TestCase):
     res = m.compute_on(df, split_by)
     self.assertFalse(res.empty)
 
+  def test_display_without_meterstick_change_base_attr(self):
+    df = pd.DataFrame({'x': [1.0, 2.0, 3.0], 'cookie': [1, 2, 3]})
+    m = operations.Jackknife('cookie', metrics.Sum('x'), 0.9)
+    res = m.compute_on(df)
+    delattr(res, 'meterstick_change_base')
+    output = res.display(return_formatted_df=True)
+    self.assertIn('sum(x)', output.columns)
+
+  def test_display_unnamed_index_filters_none(self):
+    df = pd.DataFrame({'x': [1.0, 2.0, 3.0], 'cookie': [1, 2, 3]})
+    m = operations.Jackknife('cookie', metrics.Sum('x'), 0.9)
+    with mock.patch.object(
+        m, 'add_display_fn', wraps=m.add_display_fn
+    ) as mock_add:
+      res = m.compute_on(df, melted=False)
+    self.assertEqual(list(res.index.names), [None])
+    self.assertEqual(mock_add.call_args.args[1], [])
+    output = res.display(return_formatted_df=True)
+    self.assertIn('sum(x)', output.columns)
+
+    melted_res = pd.DataFrame(
+        {
+            'Value': [6.0, 6.0],
+            'Jackknife CI-lower': [4.0, 4.0],
+            'Jackknife CI-upper': [8.0, 8.0],
+        },
+        index=pd.MultiIndex.from_tuples(
+            [('sum(x)', 'u'), ('sum(x)', 'v')], names=['Metric', None]
+        ),
+    )
+    with mock.patch.object(
+        m, 'add_display_fn', wraps=m.add_display_fn
+    ) as mock_add:
+      m.final_compute(melted_res, melted=True)
+    self.assertEqual(mock_add.call_args.args[1], [])
+
   def test_display_simple_metric_split_by(self):
     df = pd.DataFrame({
         'x': np.arange(0, 3, 0.5),
