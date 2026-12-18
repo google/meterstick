@@ -32,7 +32,10 @@ import pandas as pd
 
 
 CHANGE_BASE_ATTR = 'meterstick_change_base'
-_METERSTICK_DF_ATTRS = (CHANGE_BASE_ATTR,)
+_METERSTICK_DF_ATTRS = (
+    CHANGE_BASE_ATTR,
+    '_meterstick_metric_formats',
+)
 
 
 def set_df_attr(df: Any, attr_name: str, value: Any) -> None:

@@ -18,7 +18,6 @@ from __future__ import division
 from __future__ import print_function
 
 import copy
-import inspect
 import types
 from typing import Any, Iterable, List, Literal, Optional, Sequence, Text, Tuple, Type, Union
 
@@ -1951,6 +1950,10 @@ def get_display_fn(name,
       return_pre_agg_df/return_formatted_df is True.
     """
     base = getattr(res, utils.CHANGE_BASE_ATTR, None)
+    if metric_formats is None:
+      metric_formats = getattr(
+          res, '_meterstick_metric_formats', default_metric_formats
+      )
     if res.index.names[0] != 'Metric':
       res = utils.melt(res)
     if base is not None:
@@ -1979,9 +1982,6 @@ def get_display_fn(name,
         res['_expr_id'] = res[condition_column].agg(tuple, axis=1).astype(str)
         control = str(control)
         condition_col = '_expr_id'
-
-    metric_formats = (
-        default_metric_formats if metric_formats is None else metric_formats)
 
     formatted_df = confidence_interval_display.get_formatted_df(
         res,
@@ -2439,19 +2439,24 @@ class MetricWithCI(Operation):
 
       # The columns are like metric1, metric1 jackknife SE, metric1 dof, ...
       metric_names = res.columns[::3]
-      sub_dfs = []
       ci_lower = f'{self.prefix} CI-lower'
       ci_upper = f'{self.prefix} CI-upper'
       for i in range(0, len(res.columns), 3):
-        pt_est = res.iloc[:, i]
-        half_width = self.get_ci_width(res.iloc[:, i + 1], res.iloc[:, i + 2])
+        raw_pt = res.iloc[:, i]
+        pt_est, se_col, dof_col = (
+            pd.to_numeric(res.iloc[:, j], errors='coerce').astype(float)
+            for j in range(i, i + 3)
+        )
+        half_width = self.get_ci_width(se_col, dof_col)
+        val_col = pt_est if pd.api.types.is_object_dtype(raw_pt) else raw_pt
         sub_df = pd.DataFrame(
             {
-                'Value': res.iloc[:, i],
+                'Value': val_col,
                 ci_lower: pt_est - half_width[0],
-                ci_upper: pt_est + half_width[1]
+                ci_upper: pt_est + half_width[1],
             },
-            columns=['Value', ci_lower, ci_upper])
+            columns=['Value', ci_lower, ci_upper],
+        )
         sub_dfs.append(sub_df)
     else:
       if len(res.columns) % 2:
@@ -4791,21 +4796,14 @@ class ExponentialPercentTransform(MetricFunction):
   ):
     """Transforms base value back to original scale if needed."""
     new_res = super().manipulate(res, melted, return_dataframe, apply_name_tmpl)
-    base = getattr(res, utils.CHANGE_BASE_ATTR, None)
+    base = getattr(new_res, utils.CHANGE_BASE_ATTR, None)
     if self._has_log_transformed_abs_change and base is not None:
-      scaled_base = np.exp(base) if self.base == 'ln' else 10**base
+      base_num = base.apply(pd.to_numeric, errors='coerce').astype(float)
+      scaled_base = np.exp(base_num) if self.base == 'ln' else 10.0**base_num
       utils.set_df_attr(new_res, utils.CHANGE_BASE_ATTR, scaled_base)
-      # Copy the display function from the original result but update the
-      # default metric_formats for the CI display.
-      orig_display = new_res.display
-      def wrapped_display(*args, **kwargs):
-        sig = inspect.signature(orig_display)
-        bound_args = sig.bind(*args[1:], **kwargs)
-        bound_args.apply_defaults()
-        if bound_args.arguments.get('metric_formats') is None:
-          bound_args.arguments['metric_formats'] = {'Ratio': 'percent'}
-        return orig_display(*bound_args.args, **bound_args.kwargs)
-      new_res.display = types.MethodType(wrapped_display, new_res)
+      utils.set_df_attr(
+          new_res, '_meterstick_metric_formats', {'Ratio': 'percent'}
+      )
     return new_res
 
 
@@ -4849,40 +4847,27 @@ class LogTransformedPercentChangeWithCI(Operation):
     super().__init__(
         child,
         name_tmpl=name_tmpl,
-        additional_fingerprint_attrs=['change', 'ci_method'],
+        extra_split_by=self.change.extra_split_by,
+        extra_index=self.change.extra_index,
+        additional_fingerprint_attrs=['change', 'ci_method', 'name_tmpl'],
     )
-
-  def __call__(self, child: metrics.Metric):
-    op = super().__call__(child)
-    return op
 
   def _get_equiv(self, child):
     return (
         LogTransform(child)
-        | self.change
-        | self.ci_method
+        | copy.deepcopy(self.change)
+        | copy.deepcopy(self.ci_method)
         | ExponentialPercentTransform()
     )
 
   def compute_slices(self, df, split_by=None):
     """Computes CI on log-scale and transform back to percent change."""
-    equiv = self._get_equiv(self.child)
-    return self.compute_util_metric_on(equiv, df, split_by)
-
-  def compute_through_sql(self, table, split_by, execute, mode):
-    equiv = self._get_equiv(self.child)
-    return self.compute_util_metric_on_sql(
-        equiv, table, split_by, execute, mode
+    return self.compute_util_metric_on(
+        self._get_equiv(self.child), df, split_by
     )
 
-  def manipulate(
-      self, res, melted=False, return_dataframe=True, apply_name_tmpl=None
-  ):
-    new_res = super().manipulate(res, melted, return_dataframe, apply_name_tmpl)
-    new_res = utils.copy_meterstick_metadata(res, new_res)
-    return new_res
-
-  def final_compute(self, res, melted, return_dataframe, split_by, df):
-    new_res = super().final_compute(res, melted, return_dataframe, split_by, df)
-    new_res = utils.copy_meterstick_metadata(res, new_res)
-    return new_res
+  def compute_on_sql_mixed_mode(self, table, split_by, execute, mode=None):
+    res = self.compute_util_metric_on_sql(
+        self._get_equiv(self.child), table, split_by, execute, mode=mode
+    )
+    return utils.apply_name_tmpl(self.name_tmpl, res)

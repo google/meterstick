@@ -18,6 +18,7 @@ from __future__ import division
 from __future__ import print_function
 
 import copy
+import decimal
 from unittest import mock
 import warnings
 
@@ -3257,6 +3258,132 @@ class CommonTest(parameterized.TestCase):
   def test_count_features_edge_cases(self, metric, expected):
     self.assertEqual(operations.count_features(metric), expected)
 
+  def test_exponential_percent_transform_cache_and_display(self):
+    df = _make_panel_df(arms=(('A', 0.0), ('B', 2.0)), n_units=5)
+    cache = {}
+    exp_pipe = (
+        metrics.Mean('x')
+        | operations.LogTransform()
+        | operations.AbsoluteChange('grp', 'A', include_base=True)
+        | operations.Jackknife('unit', confidence=0.95)
+        | operations.ExponentialPercentTransform()
+    )
+    r1 = exp_pipe.compute_on(
+        df, 'slice', melted=True, cache_key='ek', cache=cache
+    )
+    r2 = exp_pipe.compute_on(
+        df, 'slice', melted=True, cache_key='ek', cache=cache
+    )
+    testing.assert_frame_equal(r1, r2)
+    testing.assert_frame_equal(
+        r1.display(return_formatted_df=True),
+        r2.display(return_formatted_df=True),
+    )
+
+  def test_log_transformed_percent_change_with_ci_metadata_and_cache(self):
+    df = _make_panel_df(arms=(('A', 0.0), ('B', 2.0)), n_units=5)
+    cache = {}
+    log_ci = operations.LogTransformedPercentChangeWithCI(
+        'grp',
+        'A',
+        'unit',
+        0.95,
+        metrics.Mean('x'),
+        name_tmpl='Custom {}',
+        include_base=True,
+    )
+    self.assertEqual(log_ci.get_extra_idx(), ('grp',))
+    fp_before = log_ci.get_fingerprint()
+    l1 = log_ci.compute_on(df, 'slice', cache_key='lk', cache=cache)
+    self.assertEqual(fp_before, log_ci.get_fingerprint())
+    l2 = log_ci.compute_on(df, 'slice', cache_key='lk', cache=cache)
+    testing.assert_frame_equal(l1, l2)
+    self.assertIn(
+        'Custom mean(x)', l2.display(return_formatted_df=True).columns
+    )
+
+  def test_count_features(self):
+    for cls in (operations.CUPED, operations.PrePostChange):
+      with self.subTest(count_features_cls=cls.__name__):
+        one_post = cls(
+            'grp',
+            'A',
+            metrics.Mean('x'),
+            [metrics.Sum('x'), metrics.Count('x')],
+            'slice',
+        )
+        two_post = cls(
+            'grp',
+            'A',
+            [metrics.Mean('x'), metrics.Sum('x')],
+            metrics.Count('x'),
+            'slice',
+        )
+        self.assertEqual(operations.count_features(one_post), 1)
+        self.assertEqual(operations.count_features(two_post), 2)
+
+    for confidence, expected_width in ((0.95, 3), (None, 2)):
+      with self.subTest(
+          op='LogTransformedPercentChangeWithCI', confidence=confidence
+      ):
+        log_ci = operations.LogTransformedPercentChangeWithCI(
+            'grp', 'A', 'unit', confidence, metrics.Mean('x')
+        )
+        self.assertEqual(operations.count_features(log_ci), expected_width)
+      with self.subTest(op='Jackknife', confidence=confidence):
+        jk = operations.Jackknife('unit', metrics.Mean('x'), confidence)
+        self.assertEqual(operations.count_features(jk), expected_width)
+
+  def test_metric_with_ci_sql_mode_object_dtype_coercion(self):
+    jk = operations.Jackknife(
+        'unit',
+        metrics.MetricList([
+            metrics.Mean('x'),
+            metrics.Sum('y'),
+            metrics.Count('y'),
+        ]),
+        confidence=0.95,
+    )
+    sql_df = pd.DataFrame({
+        'slice': ['S1', 'S2'],
+        'pt_none': pd.Series([None, None], dtype=object),
+        'se_none': pd.Series([None, None], dtype=object),
+        'dof_none': pd.Series([None, None], dtype=object),
+        'pt_dec': pd.Series(
+            [decimal.Decimal('10.5'), decimal.Decimal('20.5')], dtype=object
+        ),
+        'se_dec': pd.Series(
+            [decimal.Decimal('1.5'), decimal.Decimal('2.0')], dtype=object
+        ),
+        'dof_dec': pd.Series(
+            [decimal.Decimal('4'), decimal.Decimal('4')], dtype=object
+        ),
+        'pt_int': pd.Series([5, 6], dtype='int64'),
+        'se_flt': pd.Series([0.5, 0.5], dtype='float64'),
+        'dof_int': pd.Series([4, 4], dtype='int64'),
+    })
+    execute = mock.MagicMock(return_value=sql_df)
+    out = jk.compute_on_sql('T', 'slice', execute=execute)
+    execute.assert_called_once()
+
+    with self.subTest('all_none_object_columns_yield_float_nans'):
+      for col in ('Value', 'Jackknife CI-lower', 'Jackknife CI-upper'):
+        self.assertTrue(pd.api.types.is_float_dtype(out[('mean(x)', col)]))
+        self.assertTrue(out[('mean(x)', col)].isna().all())
+
+    with self.subTest('decimal_object_columns_coerced_to_float'):
+      self.assertTrue(pd.api.types.is_float_dtype(out[('sum(y)', 'Value')]))
+      np.testing.assert_allclose(out[('sum(y)', 'Value')], [10.5, 20.5])
+      for col in ('Jackknife CI-lower', 'Jackknife CI-upper'):
+        self.assertTrue(pd.api.types.is_float_dtype(out[('sum(y)', col)]))
+        self.assertTrue(np.isfinite(out[('sum(y)', col)]).all())
+
+    with self.subTest('numeric_value_column_keeps_original_dtype'):
+      self.assertEqual(out[('count(y)', 'Value')].dtype, np.dtype('int64'))
+      self.assertListEqual(out[('count(y)', 'Value')].tolist(), [5, 6])
+      for col in ('Jackknife CI-lower', 'Jackknife CI-upper'):
+        self.assertTrue(pd.api.types.is_float_dtype(out[('count(y)', col)]))
+        self.assertTrue(np.isfinite(out[('count(y)', col)]).all())
 
 if __name__ == '__main__':
   absltest.main()
