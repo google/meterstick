@@ -20,7 +20,9 @@ from __future__ import print_function
 import collections
 from collections import abc
 import copy
+import fractions
 import functools
+import math
 import re
 from typing import Any, Iterable, List, Optional, Text, Union
 
@@ -108,17 +110,45 @@ def safe_divide_fn_default(numer: str, denom: str):
   )
 
 
+_MIN_APPROX_QUANTILES_BUCKETS = 100
+# GoogleSQL APPROX_QUANTILES rejects number > 100000.
+_MAX_APPROX_QUANTILES_BUCKETS = 100_000
+
+
+def _validate_quantile(percentile) -> float:
+  """Validates that percentile is a finite number in [0, 1]."""
+  try:
+    q = float(percentile)
+  except (TypeError, ValueError) as e:
+    raise ValueError(
+        f'Quantile must be a number in [0, 1], got {percentile!r}.'
+    ) from e
+  if not 0.0 <= q <= 1.0:
+    raise ValueError(f'Quantile must be in [0, 1], got {percentile!r}.')
+  return 0.0 if q == 0.0 else q
+
+
 def approx_quantiles_fn(percentile):
-  p = int(100 * percentile)
-  return f'APPROX_QUANTILES({{}}, 100)[SAFE_OFFSET({p})]'
+  """Returns a GoogleSQL APPROX_QUANTILES template for the given quantile."""
+  q = _validate_quantile(percentile)
+  frac = fractions.Fraction(q).limit_denominator(_MAX_APPROX_QUANTILES_BUCKETS)
+  n_buckets = frac.denominator
+  offset = frac.numerator
+  if n_buckets < _MIN_APPROX_QUANTILES_BUCKETS:
+    scale = math.ceil(_MIN_APPROX_QUANTILES_BUCKETS / n_buckets)
+    n_buckets *= scale
+    offset *= scale
+  return f'APPROX_QUANTILES({{}}, {n_buckets})[SAFE_OFFSET({offset})]'
 
 
 def percentile_cont_fn(percentile):
-  return f'PERCENTILE_CONT({percentile}) WITHIN GROUP (ORDER BY {{}})'
+  q = _validate_quantile(percentile)
+  return f'PERCENTILE_CONT({q}) WITHIN GROUP (ORDER BY {{}})'
 
 
 def approx_percentile_fn(percentile):
-  return f'APPROX_PERCENTILE({{}}, {percentile})'
+  q = _validate_quantile(percentile)
+  return f'APPROX_PERCENTILE({{}}, {q})'
 
 
 def quantile_fn_not_implemented(percentile):
