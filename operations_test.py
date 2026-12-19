@@ -2251,7 +2251,7 @@ class BootstrapTests(parameterized.TestCase):
     expected = self.bootstrap_no_unit.compute_on(self.df, melted=True)
 
     if ci_method == 'std':
-      multiplier = stats.t.ppf((1 + 0.9) / 2, self.n - 1)
+      multiplier = stats.norm.ppf((1 + 0.9) / 2)
       lower_ci = expected['Value'] - multiplier * expected['Bootstrap SE']
       upper_ci = expected['Value'] + multiplier * expected['Bootstrap SE']
     else:
@@ -2460,6 +2460,17 @@ class BootstrapTests(parameterized.TestCase):
     expected.set_index(['Metric', 'grp'], inplace=True)
     testing.assert_frame_equal(output, expected)
 
+  @parameterized.named_parameters(
+      ('bootstrap', operations.Bootstrap),
+      ('poisson_bootstrap', operations.PoissonBootstrap),
+  )
+  def test_bootstrap_uses_normal_ci(self, cls):
+    op = cls(None, metrics.Sum('x'), n_replicates=3, confidence=0.95)
+    lower, upper = op.get_ci_width(2.0, dof=2)
+    expected = 2.0 * stats.norm.ppf(0.975)
+    self.assertAlmostEqual(lower, expected)
+    self.assertAlmostEqual(upper, expected)
+
 
 class PoissonBootstrapTests(parameterized.TestCase):
 
@@ -2566,7 +2577,7 @@ class PoissonBootstrapTests(parameterized.TestCase):
     expected = bootstrap_no_unit.compute_on(df, melted=True)
 
     if ci_method == 'std':
-      multiplier = stats.t.ppf((1 + 0.9) / 2, n - 1)
+      multiplier = stats.norm.ppf((1 + 0.9) / 2)
       lower_ci = (
           expected['Value'] - multiplier * expected['Poisson Bootstrap SE']
       )

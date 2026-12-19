@@ -3243,6 +3243,13 @@ class Bootstrap(MetricWithCI):
     self.n_replicates = n_replicates
     self.ci_method = ci_method
 
+  def get_ci_width(self, stderrs, dof=None):
+    """Computes normal-approximation CI half-widths for Bootstrap."""
+    del dof  # Bootstrap uses normal approximation rather than t-distribution.
+    assert self.confidence is not None
+    half_width = stderrs * stats.norm.ppf((1 + self.confidence) / 2)
+    return half_width, half_width
+
   def compute_on_sql_sql_mode(self, table, split_by=None, execute=None):
     """Computes self in a SQL query and processes the result.
 
