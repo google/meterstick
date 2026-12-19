@@ -16,6 +16,7 @@ from __future__ import absolute_import
 from __future__ import division
 from __future__ import print_function
 
+import glob
 import os
 import unittest
 from unittest import mock
@@ -1119,6 +1120,27 @@ class PcollectionToDfViaFileIoTest(parameterized.TestCase):
           fake_pcol, fake_pipeline, out_dir, cleanup=False
       )
     self.assertTrue(df.empty)
+
+  def test_read_csv_failure_still_cleans_up_temp_dir(self):
+    out_dir = self.create_tempdir().full_path
+    fake_pipeline = _FakePipeline()
+    fake_pcol = _FakePCollection()
+
+    def _write_shard(_, output_path, *_args, **_kwargs):
+      pd.DataFrame({'a': [1]}).to_csv(
+          f'{output_path}-00000-of-00001', index=False
+      )
+
+    with (
+        mock.patch.object(beam_convert, 'to_dataframe', return_value=fake_pcol),
+        mock.patch.object(beam_io, 'to_csv', side_effect=_write_shard),
+        mock.patch.object(pd, 'read_csv', side_effect=RuntimeError('boom')),
+    ):
+      with self.assertRaisesRegex(RuntimeError, 'boom'):
+        utils.pcollection_to_df_via_file_io(
+            fake_pcol, fake_pipeline, out_dir, cleanup=True
+        )
+    self.assertEmpty(glob.glob(os.path.join(out_dir, '*')))
 
 
 if __name__ == '__main__':

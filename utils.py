@@ -21,6 +21,7 @@ import copy
 import datetime
 import glob
 import os
+import shutil
 import tempfile
 import types
 from typing import Any, Iterable, List, Optional, Text, Union
@@ -818,17 +819,17 @@ def pcollection_to_df_via_file_io(
       prefix=f'meterstick_pcol_{run_tag}_', dir=output_dir
   )
   output_path = os.path.join(run_dir, 'output')
-  deferred_df = convert.to_dataframe(pcol, label=f'to df {run_tag}')
-  io.to_csv(deferred_df, output_path, f'to csv {run_tag}', index=False)
-  pipeline.run().wait_until_finish()
-
-  res = []
   shard_pattern = f'{glob.escape(output_path)}-*'
-  for f in sorted(glob.glob(shard_pattern)):  # output is sharded
-    res.append(pd.read_csv(f))
+  try:
+    deferred_df = convert.to_dataframe(pcol, label=f'to df {run_tag}')
+    io.to_csv(deferred_df, output_path, f'to csv {run_tag}', index=False)
+    pipeline.run().wait_until_finish()
+
+    shards = sorted(glob.glob(shard_pattern))  # output is sharded
+    if not shards:
+      return pd.DataFrame()
+    res = [pd.read_csv(f) for f in shards]
+    return pd.DataFrame(pd.concat(res, ignore_index=True))
+  finally:
     if cleanup:
-      os.remove(f)
-  if not res:
-    return pd.DataFrame()
-  concat_res = pd.concat(res, ignore_index=True)
-  return pd.DataFrame(concat_res)
+      shutil.rmtree(run_dir, ignore_errors=True)
