@@ -820,10 +820,11 @@ def pcollection_to_df_via_file_io(
   output_path = os.path.join(run_dir, 'output')
   deferred_df = convert.to_dataframe(pcol, label=f'to df {run_tag}')
   io.to_csv(deferred_df, output_path, f'to csv {run_tag}', index=False)
-  pipeline.run()
+  pipeline.run().wait_until_finish()
 
   res = []
-  for f in glob.glob(f'{output_path}-*'):  # output is sharded
+  shard_pattern = f'{glob.escape(output_path)}-*'
+  for f in sorted(glob.glob(shard_pattern)):  # output is sharded
     res.append(pd.read_csv(f))
     if cleanup:
       os.remove(f)

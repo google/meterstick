@@ -1082,6 +1082,44 @@ class PcollectionToDfViaFileIoTest(parameterized.TestCase):
     )
     self.assertEqual(os.path.basename(csv_path_1), 'output')
 
+  def test_wait_until_finish_sorts_shards_and_escapes_globs(self):
+    out_dir = os.path.join(self.create_tempdir().full_path, 'dir[1]*?')
+    os.makedirs(out_dir)
+    fake_result = _FakePipelineResult()
+    fake_pipeline = _FakePipeline(fake_result)
+    fake_pcol = _FakePCollection()
+
+    def _write_two_shards(_, output_path, *_args, **_kwargs):
+      pd.DataFrame({'a': [2]}).to_csv(
+          f'{output_path}-00001-of-00002', index=False
+      )
+      pd.DataFrame({'a': [1]}).to_csv(
+          f'{output_path}-00000-of-00002', index=False
+      )
+
+    with (
+        mock.patch.object(beam_convert, 'to_dataframe', return_value=fake_pcol),
+        mock.patch.object(beam_io, 'to_csv', side_effect=_write_two_shards),
+    ):
+      df = utils.pcollection_to_df_via_file_io(
+          fake_pcol, fake_pipeline, out_dir, cleanup=True
+      )
+    self.assertEqual(fake_result.wait_called, 1)
+    testing.assert_frame_equal(df, pd.DataFrame({'a': [1, 2]}))
+
+  def test_empty_shards_returns_empty_dataframe(self):
+    out_dir = self.create_tempdir().full_path
+    fake_pipeline = _FakePipeline()
+    fake_pcol = _FakePCollection()
+    with (
+        mock.patch.object(beam_convert, 'to_dataframe', return_value=fake_pcol),
+        mock.patch.object(beam_io, 'to_csv'),
+    ):
+      df = utils.pcollection_to_df_via_file_io(
+          fake_pcol, fake_pipeline, out_dir, cleanup=False
+      )
+    self.assertTrue(df.empty)
+
 
 if __name__ == '__main__':
   absltest.main()
