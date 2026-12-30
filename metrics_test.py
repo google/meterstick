@@ -1067,6 +1067,106 @@ class TestCaching(parameterized.TestCase):
     expected = pd.DataFrame([[1, 1]], columns=['Foo'] * 2)
     testing.assert_frame_equal(output, expected)
 
+  @parameterized.named_parameters(
+      (
+          'name_tmpl',
+          metrics.MetricList([metrics.Sum('X')], name_tmpl='A_{}'),
+          metrics.MetricList([metrics.Sum('X')], name_tmpl='B_{}'),
+      ),
+      (
+          'rename_columns',
+          metrics.MetricList([metrics.Sum('X')], rename_columns=['C1']),
+          metrics.MetricList([metrics.Sum('X')], rename_columns=['C2']),
+      ),
+      (
+          'child_names',
+          metrics.MetricList([metrics.Sum('X', name='n1')]),
+          metrics.MetricList([metrics.Sum('X', name='n2')]),
+      ),
+      (
+          'children_return_dataframe',
+          metrics.MetricList(
+              [metrics.Sum('X')], children_return_dataframe=False
+          ),
+          metrics.MetricList(
+              [metrics.Sum('X')], children_return_dataframe=True
+          ),
+      ),
+  )
+  def test_metriclist_fingerprint_includes_naming_attrs(
+      self, metric_a, metric_b
+  ):
+    self.assertNotEqual(metric_a.get_fingerprint(), metric_b.get_fingerprint())
+
+  @parameterized.named_parameters(
+      (
+          'name_tmpl',
+          metrics.MetricList([metrics.Sum('X')], name_tmpl='A_{}'),
+          metrics.MetricList([metrics.Sum('X')], name_tmpl='B_{}'),
+          ['A_sum(X)', 'B_sum(X)'],
+      ),
+      (
+          'rename_columns',
+          metrics.MetricList([metrics.Sum('X')], rename_columns=['C1']),
+          metrics.MetricList([metrics.Sum('X')], rename_columns=['C2']),
+          ['C1', 'C2'],
+      ),
+      (
+          'child_names',
+          metrics.MetricList([metrics.Sum('X', name='n1')]),
+          metrics.MetricList([metrics.Sum('X', name='n2')]),
+          ['n1', 'n2'],
+      ),
+  )
+  def test_metriclist_compute_on_preserves_distinct_naming_attrs(
+      self, metric_a, metric_b, expected_columns
+  ):
+    testing.assert_frame_equal(
+        metrics.MetricList([metric_a, metric_b]).compute_on(self.df),
+        pd.DataFrame([[1, 1]], columns=expected_columns),
+    )
+
+  def test_metriclist_children_return_dataframe_no_cache_collision(self):
+    ml_false = metrics.MetricList(
+        [metrics.Sum('X')], children_return_dataframe=False
+    )
+    ml_true = metrics.MetricList(
+        [metrics.Sum('X')], children_return_dataframe=True
+    )
+    ml_false.compute_on(self.df, return_dataframe=False, cache_key='k')
+
+    actual = ml_true.compute_on(
+        self.df, return_dataframe=True, cache_key='k', cache=ml_false.cache
+    )
+
+    testing.assert_frame_equal(
+        actual, pd.DataFrame([[1]], columns=['sum(X)'])
+    )
+
+  def test_metriclist_post_init_child_rename_updates_fingerprint(self):
+    s1 = metrics.Sum('X')
+    s2 = metrics.Sum('X')
+    ml1 = metrics.MetricList([s1])
+    ml2 = metrics.MetricList([s2])
+    s1.name = 'a'
+    s2.name = 'b'
+
+    self.assertNotEqual(ml1.get_fingerprint(), ml2.get_fingerprint())
+
+  def test_metriclist_post_init_child_rename_preserves_distinct_columns(self):
+    s1 = metrics.Sum('X')
+    s2 = metrics.Sum('X')
+    ml1 = metrics.MetricList([s1])
+    ml2 = metrics.MetricList([s2])
+    s1.name = 'a'
+    s2.name = 'b'
+
+    actual = metrics.MetricList([ml1, ml2]).compute_on(self.df)
+
+    testing.assert_frame_equal(
+        actual, pd.DataFrame([[1, 1]], columns=['a', 'b'])
+    )
+
   def test_built_ins(self):
     all_classes = (
         inspect.getmembers(metrics, inspect.isclass)

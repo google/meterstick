@@ -1282,10 +1282,24 @@ class MetricList(Metric):
       name = name_tmpl.format(name) if name_tmpl else name
     else:
       name = tmpl.format(', '.join(m.name for m in children))
-    super(MetricList, self).__init__(name, children, where, name_tmpl)
+    super(MetricList, self).__init__(
+        name,
+        children,
+        where,
+        name_tmpl,
+        additional_fingerprint_attrs=[
+            'name_tmpl',
+            'names',
+            'columns',
+            'children_return_dataframe',
+        ],
+    )
     self.children_return_dataframe = children_return_dataframe
-    self.names = [m.name for m in children]
     self.columns = rename_columns
+
+  @property
+  def names(self) -> List[Optional[Text]]:
+    return [m.name for m in self.children if isinstance(m, Metric)]
 
   def compute_slices(self, df, split_by=None):
     """Computes all Metrics with caching.
