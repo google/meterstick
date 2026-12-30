@@ -1143,5 +1143,53 @@ class PcollectionToDfViaFileIoTest(parameterized.TestCase):
     self.assertEmpty(glob.glob(os.path.join(out_dir, '*')))
 
 
+class ParseAuxiliaryColTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      (
+          'nested_mul',
+          (('x', '+', 'y'), '*', ('y', '+', 'x')),
+          False,
+          '((x + y) * (x + y))',
+          [25.0, 49.0, 81.0],
+          None,
+      ),
+      (
+          'nested_add',
+          (('x', '+', 'y'), '+', ('y', '+', 'x')),
+          False,
+          '((x + y) + (x + y))',
+          [10.0, 14.0, 18.0],
+          None,
+      ),
+      (
+          'cow_mul',
+          ('x', '*', 'x'),
+          True,
+          '(x * x)',
+          [1.0, 4.0, 9.0],
+          'x',
+      ),
+      (
+          'cow_add',
+          ('x', '+', 'x'),
+          True,
+          '(x + x)',
+          [2.0, 4.0, 6.0],
+          'x',
+      ),
+  )
+  def test_same_operand_series(
+      self, expr, copy_on_write, expected_name, expected_vals, expected_col_name
+  ):
+    df = pd.DataFrame({'x': [1.0, 2.0, 3.0], 'y': [4.0, 5.0, 6.0]})
+    with pd.option_context('mode.copy_on_write', copy_on_write):
+      name, res = utils.parse_auxiliary_col(expr, df)
+    self.assertEqual(name, expected_name)
+    testing.assert_series_equal(
+        res, pd.Series(expected_vals, name=expected_col_name)
+    )
+
+
 if __name__ == '__main__':
   absltest.main()

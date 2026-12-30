@@ -758,8 +758,8 @@ def parse_auxiliary_col(auxiliary_col, df: Optional[pd.DataFrame] = None):
   col0, fn, col1 = auxiliary_col
   name0, col0 = parse_auxiliary_col(col0, df)
   name1, col1 = parse_auxiliary_col(col1, df)
-  if fn in ('+', '*'):
-    (name0, col0), (name1, col1) = sorted(((name0, col0), (name1, col1)))
+  if fn in ('+', '*') and name0 > name1:
+    (name0, col0), (name1, col1) = (name1, col1), (name0, col0)
   if callable(fn):
     name = 'lambda'
     res = fn(col0, col1) if df is not None else None
